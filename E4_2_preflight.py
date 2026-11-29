@@ -43,7 +43,7 @@ from typing import Any, Dict, List
 from common.config import base_argparser, load_config
 
 # Keys of the `grpo:` block that are ours, not GRPOConfig arguments
-NON_TRL_KEYS = {"sft_adapter", "train_file", "test_file"}
+NON_TRL_KEYS = {"sft_adapter", "train_file", "test_file", "image_dir"}
 # Keys whose null value means "feature off": if the installed GRPOConfig has
 # no such field, the feature cannot be on, so a null value passes and the key
 # is dropped. (Newer TRL removed max_prompt_length and never truncates prompts;

@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import torch
 
@@ -116,12 +116,14 @@ def generate_batched(
     max_new_tokens: int = 1024,
     max_pixels: Optional[int] = None,
     desc: str = "eval",
+    row_hook: Optional[Callable[[Dict], Dict]] = None,
 ) -> Dict[str, float]:
     """
     Greedy-generate a response for every example not yet in out_file.
 
     examples: dicts with id, image (undecoded: path / bytes dict / PIL), question,
     answer, metadata — as returned by common.dataset_loaders and the E4.2 splits.
+    row_hook(row) -> row may add fields to each output line before it is written.
     Returns timing stats: {"items": n_done_now, "seconds": s, "items_per_min": r}.
     """
     out_file = Path(out_file)
@@ -162,6 +164,8 @@ def generate_batched(
         for start in range(0, len(ordered), batch_size):
             batch = [{**ex, "_image": load_image(ex["image"])} for ex in ordered[start:start + batch_size]]
             for row in _generate_safe(model, processor, batch, gen_kwargs, eos):
+                if row_hook is not None:
+                    row = row_hook(row)
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             n_done += len(batch)
             el = time.time() - t0

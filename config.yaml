@@ -87,12 +87,13 @@ seed: 42
 output_root: outputs
 
 # ── GRPO (E4.2) ───────────────────────────────────────────────────────────────
-# Keys other than sft_adapter / train_file / test_file are passed to TRL's
+# Keys other than sft_adapter / train_file / test_file / image_dir are passed to TRL's
 # GRPOConfig; E4_2_preflight.py checks each one against the installed TRL.
 grpo:
   sft_adapter: /content/drive/MyDrive/MMRM/research_stage_04/outputs/e4_1/e4_1_sft_baseline_20261127_191312/adapter_final
   train_file: /content/drive/MyDrive/MMRM/research_stage_04/data/e4_2/geoqa_rl_train.jsonl   # Task 1 writes all split files here
   test_file: /content/drive/MyDrive/MMRM/research_stage_04/data/e4_2/geoqa_test.jsonl
+  image_dir: /content/drive/MyDrive/MMRM/research_stage_04/data/llava_cot_images   # setup.py --only-prefix geoqa+
   num_generations: 8
   per_device_train_batch_size: 4      # completions per micro-batch
   gradient_accumulation_steps: 8      # 32 completions = 4 prompts per step
