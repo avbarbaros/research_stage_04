@@ -1,0 +1,110 @@
+"""
+common/rewards.py — Rule-based rewards for E4.2 GRPO on GeoQA+ (multiple choice).
+
+One definition of "correct" is shared by the RL reward, the GeoQA+ test
+scorer (E4_2_eval.py) and the split labels (E4_2_build_splits.py): the
+answer is read from the CONCLUSION block with the same parser that produced
+the labels, `common.e4_2_data.label_from_conclusion`.
+
+Policy decisions (each covered by tests/test_rewards.py):
+  • The LAST <CONCLUSION> block counts (consistent with scoring_logic's
+    _answer_region); an unterminated one, cut off by max tokens, still counts.
+  • No CONCLUSION block → not correct. The model must state its answer in the
+    format it was trained on; free text is not searched for a letter.
+  • An answer that names several options ("A or B") maps to no letter → 0.
+  • A letter that contradicts its own stated value ("C. 3" when C is 4) → 0.
+  • format_ok: SUMMARY, CAPTION, REASONING, CONCLUSION each opened and closed
+    exactly once, in that order, with a non-empty CONCLUSION. A second
+    CONCLUSION therefore fails the format reward even if accuracy counts it.
+
+TRL calls reward functions as f(prompts=..., completions=..., **dataset_columns)
+and expects one float per completion; dataset columns (gt, choices) arrive as
+lists aligned with the completions.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, List, Optional, Sequence
+
+from common.e4_2_data import label_from_conclusion, normalise_value
+
+TAGS = ("SUMMARY", "CAPTION", "REASONING", "CONCLUSION")
+
+# Same tag grammar as scoring_logic._answer_region, made explicit here
+_CONCLUSION_BLOCKS = re.compile(r"<CONCLUSION>(.*?)(?:</CONCLUSION>|$)", re.S)
+
+
+def normalise_answer(s: str) -> str:
+    """Canonical answer value (degree signs, units, LaTeX, number formats unified)."""
+    return normalise_value(s)
+
+
+def extract_conclusion(text: str) -> Optional[str]:
+    """Content of the LAST <CONCLUSION> block (unterminated allowed); None if absent."""
+    blocks = _CONCLUSION_BLOCKS.findall(text or "")
+    return blocks[-1].strip() if blocks else None
+
+
+# "A, B" / "A or B" / "(A)/(C)" / "B and D": several options named → hedge
+_HEDGE = re.compile(
+    r"^\s*\(?[A-E]\)?\s*(?:[,/;&]|\bor\b|\band\b)\s*\(?[A-E]\)?(?![A-Za-z])"
+)
+
+
+def predicted_letter(text: str, choices: Sequence[str]) -> Optional[str]:
+    """Choice letter stated in the response's CONCLUSION, or None (absent, unparsable, hedged)."""
+    conclusion = extract_conclusion(text)
+    if conclusion is not None and _HEDGE.match(conclusion):
+        return None
+    letter, _ = label_from_conclusion(conclusion, list(choices or []))
+    return letter
+
+
+def is_correct(text: str, gt: str, choices: Sequence[str]) -> bool:
+    """True iff the response's CONCLUSION maps to the ground-truth letter."""
+    return predicted_letter(text, choices) == str(gt).strip().upper()
+
+
+def format_ok(text: str) -> bool:
+    """Four tags, each opened and closed once, in order, with a non-empty CONCLUSION."""
+    text = text or ""
+    pos = 0
+    for tag in TAGS:
+        if text.count(f"<{tag}>") != 1 or text.count(f"</{tag}>") != 1:
+            return False
+        start, end = text.find(f"<{tag}>"), text.find(f"</{tag}>")
+        if start < pos or end < start:
+            return False
+        pos = end
+    return bool(extract_conclusion(text))
+
+
+# ── TRL wrappers ──────────────────────────────────────────────────────────────
+
+def _completion_text(c: Any) -> str:
+    """Plain text of a TRL completion: a string, or a conversational message list."""
+    if isinstance(c, str):
+        return c
+    if isinstance(c, dict):
+        c = [c]
+    parts: List[str] = []
+    for msg in c or []:
+        content = msg.get("content", "") if isinstance(msg, dict) else msg
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):      # [{"type": "text", "text": ...}, ...]
+            parts.extend(p.get("text", "") for p in content if isinstance(p, dict))
+    return "".join(parts)
+
+
+def accuracy_reward(completions: List[Any], gt: List[str], choices: List[List[str]],
+                    **kwargs) -> List[float]:
+    """1.0 if the completion's CONCLUSION names the correct option, else 0.0."""
+    return [float(is_correct(_completion_text(c), g, ch))
+            for c, g, ch in zip(completions, gt, choices)]
+
+
+def format_reward(completions: List[Any], **kwargs) -> List[float]:
+    """1.0 if the completion follows the four-tag LLaVA-CoT format, else 0.0."""
+    return [float(format_ok(_completion_text(c))) for c in completions]

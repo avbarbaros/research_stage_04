@@ -13,13 +13,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import collections
 import bisect
 import fnmatch
 import importlib
 import io
+import re
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 REQUIRED = [
     ("torch",           "2.2.0"),
@@ -277,7 +279,7 @@ _EXTRACT_MARKER = ".llava_cot_extract_complete"
 
 
 def setup_images(dataset_id: str, out_dir: str, parts_dir: str,
-                 keep_parts: bool = False) -> bool:
+                 keep_parts: bool = False, only_prefixes: Optional[List[str]] = None) -> bool:
     """
     Download and extract images for Xkev/LLaVA-CoT-100k (or similar datasets
     that ship images as split zip archives in the HF repo), using little
@@ -293,6 +295,10 @@ def setup_images(dataset_id: str, out_dir: str, parts_dir: str,
          (unless --keep-parts). Peak local usage ≈ 2–3 parts (~10 GB each).
     Re-running resumes: finished files are skipped, and parts that contain
     only finished files are never downloaded again.
+
+    only_prefixes (e.g. ["geoqa+"]) extracts just the files under those
+    top-level folders; only the parts holding them (plus the part with the
+    zip index) are downloaded.
     """
     import shutil
     import zipfile
@@ -303,10 +309,16 @@ def setup_images(dataset_id: str, out_dir: str, parts_dir: str,
     print(f"  Dataset  : {dataset_id}")
     print(f"  Output   : {out_path}")
     print(f"  Parts dir: {parts_path}  (temporary, local disk)")
+    marker_name = _EXTRACT_MARKER
+    if only_prefixes:
+        print(f"  Only     : {', '.join(only_prefixes)}")
+        marker_name = _EXTRACT_MARKER + "_" + "_".join(
+            re.sub(r"[^A-Za-z0-9]+", "-", x).strip("-") for x in sorted(only_prefixes))
 
-    if (out_path / _EXTRACT_MARKER).exists():
-        print(f"  ✓  Images already extracted at {out_path} — skipping")
-        return True
+    for name in {_EXTRACT_MARKER, marker_name}:
+        if (out_path / name).exists():
+            print(f"  ✓  Images already extracted at {out_path} ({name}) — skipping")
+            return True
 
     if str(out_path).startswith("/content/drive") and not Path("/content/drive/MyDrive").exists():
         print("  ✗  Google Drive is not mounted. In a notebook cell run:")
@@ -352,7 +364,7 @@ def setup_images(dataset_id: str, out_dir: str, parts_dir: str,
     out_probe = out_path
     while not out_probe.exists():
         out_probe = out_probe.parent
-    if shutil.disk_usage(out_probe).free < sum(sizes):
+    if not only_prefixes and shutil.disk_usage(out_probe).free < sum(sizes):
         print(f"  ⚠  Only {_gb(shutil.disk_usage(out_probe).free)} reported free at "
               f"{out_probe} — extraction may run out of space")
 
@@ -393,6 +405,20 @@ def setup_images(dataset_id: str, out_dir: str, parts_dir: str,
             pinned = set(range(reader.part_index(zf.start_dir), len(part_names)))
             members = sorted((m for m in zf.infolist() if not m.is_dir()),
                              key=lambda m: m.header_offset)
+            if only_prefixes:
+                tops = collections.Counter(m.filename.split("/", 1)[0] for m in members)
+                members = [m for m in members if m.filename.split("/", 1)[0] in only_prefixes]
+                if not members:
+                    raise ValueError(f"no files under {only_prefixes}; top-level folders in "
+                                     f"the archive: {sorted(tops)}")
+                # parts from each file's local header to the end of its data
+                # (header ≈ 30 bytes + name + extra; 1 KiB covers it)
+                spans = {i for m in members for i in range(
+                    reader.part_index(m.header_offset),
+                    reader.part_index(min(reader._size - 1, m.header_offset + m.compress_size
+                                          + len(m.filename) + 1024)) + 1)}
+                print(f"  {len(members)} files under {only_prefixes}, stored in "
+                      f"{len(spans)} of {len(part_names)} parts")
             skipped = 0
             try:
                 from tqdm import tqdm
@@ -422,7 +448,7 @@ def setup_images(dataset_id: str, out_dir: str, parts_dir: str,
         print(f"     parts already in {parts_path} are reused.")
         return False
 
-    (out_path / _EXTRACT_MARKER).write_text(f"{dataset_id}\n{len(members)} files\n")
+    (out_path / marker_name).write_text(f"{dataset_id}\n{len(members)} files\n")
     print(f"  ✓  {len(members)} files ready at {out_path}"
           + (f" ({skipped} already present)" if skipped else ""))
     print(f"     Parts downloaded: {stats['downloaded']}, local disk freed: {_gb(stats['freed'])}")
@@ -454,6 +480,9 @@ def main() -> None:
                         "(default: ./data/_image_zip_parts)")
     p.add_argument("--keep-parts", action="store_true",
                    help="Keep each zip part instead of deleting it once extracted")
+    p.add_argument("--only-prefix", action="append", default=None, metavar="FOLDER",
+                   help="Extract only this top-level image folder (repeatable), e.g. "
+                        "--only-prefix geoqa+ for E4.2; downloads only the parts holding it")
     args = p.parse_args()
 
     run_image_setup = not args.exclude_setup_images and not args.check_only
@@ -469,7 +498,8 @@ def main() -> None:
         ("Model access",   check_model_accessible(args.check_only)),
     ]
     if run_image_setup:
-        checks.append(("Image setup", setup_images(args.image_dataset, image_out_dir, args.parts_dir, args.keep_parts)))
+        checks.append(("Image setup", setup_images(args.image_dataset, image_out_dir, args.parts_dir,
+                                                    args.keep_parts, args.only_prefix)))
     else:
         print("── Image setup ──────────────────────────────────────")
         print("  –  Skipped (--exclude-setup-images or --check-only)")
