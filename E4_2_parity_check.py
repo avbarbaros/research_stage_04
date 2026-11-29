@@ -75,6 +75,81 @@ def compare(a: Dict[str, Dict], b: Dict[str, Dict], ids) -> Dict:
             "diverging": [i for i, s in zip(ids, same_ans) if not s]}
 
 
+def _prefix_len(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _quantiles(xs, qs=(0.1, 0.25, 0.5, 0.75)):
+    s = sorted(xs)
+    return {f"p{int(q * 100)}": s[min(len(s) - 1, int(q * (len(s) - 1)))] for q in qs} if s else {}
+
+
+def diagnose(run_dir: Path, items, ids, adapter: Path, cfg: Dict, n_bs1: int, gpu: bool) -> None:
+    """
+    Explain a parity failure: bug (inputs differ) or numerics (batch shape)?
+      1. batch-1 rerun vs original E4.1 JSONL: is batch-1 decoding reproducible?
+      2. where do batched and batch-1 responses first differ? A bug shows up
+         at the very start (different inputs); bf16 drift after a shared prefix.
+      3. (GPU) generate_batched at batch size 1 — no padding, same inputs as
+         E4.1 — must reproduce batch-1 exactly if the prompt code is right.
+    """
+    b1 = load_rows(run_dir / "eval_mathvista_batch1.jsonl")
+    bb = load_rows(run_dir / "eval_mathvista_batched.jsonl")
+    e41 = load_rows(adapter.parent / "eval_mathvista.jsonl")
+    report: Dict = {}
+
+    print("\n── 1. Is batch-1 decoding reproducible? ─────────────────")
+    if e41:
+        same = [b1[i]["response"] == e41[i]["response"] for i in ids if i in b1 and i in e41]
+        report["batch1_rerun_vs_e4_1_identical_text"] = sum(same) / max(len(same), 1)
+        print(f"  batch-1 rerun vs original E4.1 output: identical text {sum(same)}/{len(same)}")
+
+    print("\n── 2. Where do batched and batch-1 responses first differ? ─")
+    rows = []
+    for i in ids:
+        if i in b1 and i in bb:
+            a, b = b1[i]["response"], bb[i]["response"]
+            if a != b:
+                k = _prefix_len(a, b)
+                rows.append((k, k / max(len(a), 1), i))
+    early = [i for k, _, i in rows if k < 20]
+    report["n_text_differs"] = len(rows)
+    report["shared_prefix_chars"] = _quantiles([k for k, _, _ in rows])
+    report["shared_prefix_fraction"] = {q: round(v, 2) for q, v in _quantiles([f for _, f, _ in rows]).items()}
+    report["differ_within_first_20_chars"] = early
+    print(f"  responses that differ: {len(rows)}/{len(ids)}")
+    print(f"  shared prefix before first difference (chars): {report['shared_prefix_chars']}")
+    print(f"  ... as a fraction of the batch-1 response:     {report['shared_prefix_fraction']}")
+    print(f"  differ within the first 20 characters: {len(early)}  {early[:10]}")
+    for i in early[:3]:
+        print(f"    {i}: batch-1 {b1[i]['response'][:70]!r}\n    {' ' * len(i)}  batched {bb[i]['response'][:70]!r}")
+
+    if gpu:
+        print(f"\n── 3. generate_batched at batch size 1 ({n_bs1} items) ──────────")
+        import E4_1_sft_baseline as e41m
+        from peft import PeftModel
+        model, processor = e41m.load_base_model(cfg)
+        model = PeftModel.from_pretrained(model, str(adapter))
+        model.eval()
+        sub = [ex for ex in items if ex["id"] in set(ids[:n_bs1])]
+        out = run_dir / "eval_mathvista_batched_bs1.jsonl"
+        generate_batched(model, processor, sub, out, batch_size=1,
+                         max_new_tokens=cfg["generation"]["max_new_tokens"],
+                         max_pixels=cfg["model"].get("max_pixels"), desc="bs1")
+        bs1 = load_rows(out)
+        same = [bs1[i]["response"] == b1[i]["response"] for i in bs1 if i in b1]
+        report["batched_code_bs1_vs_batch1_identical_text"] = sum(same) / max(len(same), 1)
+        print(f"  batched code at batch 1 vs E4.1 batch-1: identical text {sum(same)}/{len(same)}")
+
+    (run_dir / "parity_diagnosis.json").write_text(json.dumps(report, indent=2))
+    print(f"\n→ {run_dir / 'parity_diagnosis.json'}")
+
+
 def main() -> None:
     p = base_argparser("E4.2 Task 3 — batched-generation parity check (put --set last)")
     p.add_argument("--n", type=int, default=100, help="MathVista items to compare")
@@ -82,6 +157,12 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=None, help="default: eval_e4_2.batch_size")
     p.add_argument("--adapter", default=None, help="default: grpo.sft_adapter")
     p.add_argument("--run-dir", default=None, help="resume this parity run dir")
+    p.add_argument("--diagnose", action="store_true",
+                   help="explain a parity failure (needs --run-dir of a finished check)")
+    p.add_argument("--diag-n", type=int, default=20,
+                   help="--diagnose: items to regenerate with the batched code at batch size 1")
+    p.add_argument("--no-gpu", action="store_true",
+                   help="--diagnose: only analyse existing outputs, skip the batch-size-1 run")
     args = p.parse_args()
     cfg = load_config(args.config, overrides=args.set or [])
 
@@ -102,6 +183,12 @@ def main() -> None:
     pool = load_mathvista(mv["dataset_id"], mv["split"], None, cfg["seed"])
     items = random.Random(args.seed).sample(pool, min(args.n, len(pool)))
     ids = [ex["id"] for ex in items]
+
+    if args.diagnose:
+        if not args.run_dir:
+            p.error("--diagnose needs --run-dir of a finished parity check")
+        diagnose(run_dir, items, ids, adapter, cfg, args.diag_n, gpu=not args.no_gpu)
+        return
 
     model, processor = e41.load_base_model(cfg)
     model = PeftModel.from_pretrained(model, str(adapter))
