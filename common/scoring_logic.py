@@ -21,6 +21,32 @@ def _extract_boxed(text: str) -> Optional[str]:
     return matches[-1].strip() if matches else None
 
 
+_LATEX_TEXT = re.compile(r"\\(?:text|mathrm|textbf|mathbf|textit|operatorname)\s*\{([^{}]*)\}")
+
+
+def _strip_latex_text(s: str) -> str:
+    """\\text{D} → D, \\mathrm{cm} → cm; drop LaTeX spacing (\\, \\; \\! \\quad)."""
+    s = _LATEX_TEXT.sub(r"\1", s or "")
+    return re.sub(r"\\[,;:! ]|\\q?quad", " ", s)
+
+
+def _boxed_value(content: str) -> str:
+    """
+    Numeric value of a \\boxed{} answer when it has one, else its cleaned text:
+    "0.0115 \\, \\text{m}" → "0.0115", "12 \\text{ cm}^2" → "12",
+    "\\frac{3}{4}" → "0.75", "x = 5" → "5". The FIRST number is taken, since a
+    value precedes its unit (the last number of "cm^2" would be the exponent).
+    """
+    c = _strip_latex_text(content).strip().strip("$").strip()
+    if _normalize_number(c) is not None:
+        return c
+    m = re.fullmatch(r"\\[dt]?frac\{(-?\d+(?:\.\d+)?)\}\{(-?\d+(?:\.\d+)?)\}", c)
+    if m and float(m.group(2)) != 0:
+        return repr(float(m.group(1)) / float(m.group(2)))
+    nums = re.findall(r"-?\d+(?:,\d{3})*(?:\.\d+)?", c)
+    return nums[0] if nums else c
+
+
 def _extract_last_number(text: str) -> Optional[str]:
     """Find the last standalone number (int or float) in a string."""
     matches = re.findall(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text)
@@ -50,9 +76,12 @@ def _extract_choice_letter(text: str, choices: Optional[List[str]] = None) -> Op
     article "a" / pronoun "I" in prose are not mistaken for answers.
     Falls back to matching the option text itself when `choices` is given.
     """
-    text = _answer_region(text).strip()
+    # \boxed{\text{D}} → \boxed{D}; "$\text{…}$" options → plain text
+    text = _strip_latex_text(_answer_region(text)).strip()
     if not text:
         return None
+    if choices:
+        choices = [_strip_latex_text(str(c)).strip().strip("$").strip() for c in choices]
 
     patterns = [
         r"(?i:answer|choice|option)(?:\s+is)?\s*[:：]?\s*\**\s*\(?([A-J])\)?(?![A-Za-z])",
@@ -137,11 +166,11 @@ def score_mathvista(response: str, gt_answer: str, metadata: Dict[str, Any]) -> 
 
     else:
         # Free-form / integer / float
-        pred_text = (
-            _extract_boxed(response)
-            or _extract_last_number(response)
-            or response.split()[-1] if response else ""
-        )
+        boxed = _extract_boxed(response)
+        if boxed is not None:
+            pred_text = _boxed_value(boxed)
+        else:
+            pred_text = _extract_last_number(response) or (response.split()[-1] if response.split() else "")
         pred_num = _normalize_number(str(pred_text))
         gt_num = _normalize_number(gt_answer)
 
@@ -168,7 +197,8 @@ def score_mathvision(response: str, gt_answer: str, metadata: Dict[str, Any]) ->
     if len(gt) == 1 and gt in "ABCDE":
         return _extract_choice_letter(response, metadata.get("choices")) == gt
 
-    pred = _extract_boxed(response) or _extract_last_number(response)
+    boxed = _extract_boxed(response)
+    pred = _boxed_value(boxed) if boxed is not None else _extract_last_number(response)
     if pred is None:
         pred = response.strip().split()[-1] if response.strip() else ""
 
