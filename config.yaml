@@ -95,8 +95,8 @@ grpo:
   test_file: /content/drive/MyDrive/MMRM/research_stage_04/data/e4_2/geoqa_test.jsonl
   image_dir: /content/drive/MyDrive/MMRM/research_stage_04/data/llava_cot_images   # setup.py --only-prefix geoqa+
   num_generations: 8
-  per_device_train_batch_size: 4      # completions per micro-batch
-  gradient_accumulation_steps: 8      # 32 completions = 4 prompts per step
+  per_device_train_batch_size: 2      # completions per micro-batch (E4.1/Task 4 OOM history)
+  gradient_accumulation_steps: 16     # 32 completions = 4 prompts × 8 generations per step
   max_completion_length: 768          # set from Task 1 p99
   max_prompt_length: null             # never truncate image tokens
   mask_truncated_completions: true
