@@ -116,6 +116,17 @@ def compare_benchmark(bench: str, rows_a: Dict[str, dict], rows_b: Dict[str, dic
         return None
     scorer = SCORERS[bench]
 
+    # Runs made with older loader code may lack metadata["choices"], which the
+    # scorer uses to match answers given as option text. Share it across the
+    # pair so both models are scored under identical rules.
+    for i in shared:
+        ma = rows_a[i].setdefault("metadata", {}) or {}
+        mb = rows_b[i].setdefault("metadata", {}) or {}
+        rows_a[i]["metadata"], rows_b[i]["metadata"] = ma, mb
+        choices = ma.get("choices") or mb.get("choices")
+        if choices:
+            ma["choices"] = mb["choices"] = choices
+
     def score(row):
         return int(bool(scorer(row["response"], row["gt_answer"], row.get("metadata") or {})))
 
