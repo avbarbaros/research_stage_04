@@ -85,3 +85,41 @@ wandb:
 # ── Global ────────────────────────────────────────────────────────────────────
 seed: 42
 output_root: outputs
+
+# ── GRPO (E4.2) ───────────────────────────────────────────────────────────────
+# Keys other than sft_adapter / train_file / test_file are passed to TRL's
+# GRPOConfig; E4_2_preflight.py checks each one against the installed TRL.
+grpo:
+  sft_adapter: /content/drive/MyDrive/MMRM/research_stage_04/outputs/e4_1/e4_1_sft_baseline_20261127_191312/adapter_final
+  train_file: data/e4_2/geoqa_rl_train.jsonl
+  test_file: data/e4_2/geoqa_test.jsonl
+  num_generations: 8
+  per_device_train_batch_size: 4      # completions per micro-batch
+  gradient_accumulation_steps: 8      # 32 completions = 4 prompts per step
+  max_completion_length: 768          # set from Task 1 p99
+  max_prompt_length: null             # never truncate image tokens
+  mask_truncated_completions: true
+  temperature: 1.0
+  top_p: 1.0
+  learning_rate: 1.0e-5
+  lr_scheduler_type: cosine
+  warmup_steps: 10
+  max_grad_norm: 1.0
+  beta: 0.0
+  loss_type: dr_grpo
+  scale_rewards: false                # Dr. GRPO: no std normalisation
+  num_iterations: 1
+  epsilon: 0.2
+  reward_weights: [1.0, 0.1]          # accuracy, format
+  max_steps: 200
+  save_steps: 25
+  logging_steps: 1
+  log_completions: true
+  seed: 42
+
+eval_e4_2:
+  batch_size: 16
+  geoqa_test: {max_samples: 400}
+  mathvista: {max_samples: 1000}
+  mmmu: {max_samples: 300}
+  mathvision: {max_samples: 300}
