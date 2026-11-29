@@ -150,6 +150,48 @@ def diagnose(run_dir: Path, items, ids, adapter: Path, cfg: Dict, n_bs1: int, gp
     print(f"\n→ {run_dir / 'parity_diagnosis.json'}")
 
 
+def shape_test(run_dir: Path, items, adapter: Path, cfg: Dict, test_ids, bs: int) -> None:
+    """
+    Separate batch-shape numerics from padding: put bs copies of ONE item in a
+    batch, so nothing is padded and only the batch size differs from batch-1.
+      copies identical to each other but ≠ batch-1 → batch shape alone changes
+        the bf16 arithmetic (numerical drift, no padding involved)
+      copies == batch-1 → divergence needs padding; inspect padding handling
+    """
+    import E4_1_sft_baseline as e41m
+    from peft import PeftModel
+    b1 = load_rows(run_dir / "eval_mathvista_batch1.jsonl")
+    model, processor = e41m.load_base_model(cfg)
+    model = PeftModel.from_pretrained(model, str(adapter))
+    model.eval()
+    by_id = {ex["id"]: ex for ex in items}
+    report = {}
+    print(f"\n── Shape test: {bs} copies of one item per batch (no padding) ──")
+    for tid in test_ids:
+        ex = by_id[tid]
+        out = run_dir / f"shape_test_{tid}.jsonl"
+        out.unlink(missing_ok=True)
+        copies = [{**ex, "id": f"{tid}#{k}"} for k in range(bs)]
+        generate_batched(model, processor, copies, out, batch_size=bs,
+                         max_new_tokens=cfg["generation"]["max_new_tokens"],
+                         max_pixels=cfg["model"].get("max_pixels"), desc=f"shape {tid}")
+        rows = load_rows(out)
+        texts = [rows[f"{tid}#{k}"]["response"] for k in range(bs)]
+        ref = b1[tid]["response"]
+        r = {"copies_all_identical": len(set(texts)) == 1,
+             "copies_equal_batch1": sum(t == ref for t in texts),
+             "shared_prefix_with_batch1": _prefix_len(texts[0], ref)}
+        report[tid] = r
+        print(f"  {tid}: copies identical to each other: {r['copies_all_identical']} · "
+              f"equal to batch-1: {r['copies_equal_batch1']}/{bs} · "
+              f"shared prefix with batch-1: {r['shared_prefix_with_batch1']} chars")
+        print(f"      batch-1 : {ref[:70]!r}\n      batch-{bs}: {texts[0][:70]!r}")
+    drift = all(not v["copies_equal_batch1"] for v in report.values())
+    print("\n  → " + ("batch shape alone changes the output: numerical drift, padding not needed"
+                     if drift else "some copies match batch-1: padding contributes — inspect further"))
+    (run_dir / "parity_shape_test.json").write_text(json.dumps(report, indent=2))
+
+
 def main() -> None:
     p = base_argparser("E4.2 Task 3 — batched-generation parity check (put --set last)")
     p.add_argument("--n", type=int, default=100, help="MathVista items to compare")
@@ -161,6 +203,9 @@ def main() -> None:
                    help="explain a parity failure (needs --run-dir of a finished check)")
     p.add_argument("--diag-n", type=int, default=20,
                    help="--diagnose: items to regenerate with the batched code at batch size 1")
+    p.add_argument("--shape-test", nargs="*", default=None, metavar="ID",
+                   help="batch of identical copies of these items (default: the first 3 items "
+                        "that diverged early in parity_diagnosis.json); needs --run-dir")
     p.add_argument("--no-gpu", action="store_true",
                    help="--diagnose: only analyse existing outputs, skip the batch-size-1 run")
     args = p.parse_args()
@@ -183,6 +228,14 @@ def main() -> None:
     pool = load_mathvista(mv["dataset_id"], mv["split"], None, cfg["seed"])
     items = random.Random(args.seed).sample(pool, min(args.n, len(pool)))
     ids = [ex["id"] for ex in items]
+
+    if args.shape_test is not None:
+        if not args.run_dir:
+            p.error("--shape-test needs --run-dir of a diagnosed parity check")
+        tids = args.shape_test or json.loads(
+            (run_dir / "parity_diagnosis.json").read_text())["differ_within_first_20_chars"][:3]
+        shape_test(run_dir, items, adapter, cfg, tids, bs)
+        return
 
     if args.diagnose:
         if not args.run_dir:
