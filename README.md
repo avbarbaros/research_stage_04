@@ -124,12 +124,30 @@ research_stage_04/
 └── outputs/                    # git-ignored run artifacts
 ```
 
-## Expected results (E4.1 reference)
+## Results — E4.1 (base vs SFT)
 
-| Benchmark   | Base model (0-shot) | After SFT |
-|-------------|--------------------:|----------:|
-| MathVista   | ~59%               | TBD       |
-| MathVision  | ~18%               | TBD       |
-| MMMU        | ~54%               | TBD       |
+Same pipeline for both models: identical items (seed 42), prompt (image + question, no
+answer-format instruction), greedy decoding, `max_new_tokens` 1024, `max_pixels` 1280·28·28,
+rule-based scoring (`common/scoring_logic.py`, final version of 2026-11-29). Δ = SFT − base,
+paired over items: 95% bootstrap CI and exact McNemar test (`compare_runs.py`).
 
-*Fill in after running E4.1. These numbers become the baseline for all E4.2+ RL claims.*
+| Benchmark (n)        | Base (Instruct) | After SFT | Δ [95% CI]          | McNemar p | Items flipped |
+|----------------------|----------------:|----------:|---------------------|----------:|--------------:|
+| MathVista testmini (1000) | 61.8%      | 61.8%     | 0.0 [−2.9, +2.9]    | 1.00      | 218 (22%)     |
+| MathVision test (300)     | 26.7%      | 25.7%     | −1.0 [−6.7, +5.0]   | 0.82      | 79 (26%)      |
+| MMMU validation (500)     | 51.2%      | 50.0%     | −1.2 [−5.8, +3.4]   | 0.67      | 136 (27%)     |
+
+- **SFT changed form, not accuracy.** LoRA SFT on 50k LLaVA-CoT examples (1 epoch) produced no
+  detectable accuracy change; on MathVista it rules out effects larger than ~±3 pts. It did change
+  the response format (four-tag SUMMARY/CAPTION/REASONING/CONCLUSION) and length (MathVista mean
+  989 vs 624 characters). Many items flip in both directions with zero net effect.
+- **Extraction caveat.** The base model, which answers in free text, still has a higher
+  "no answer extracted" rate (MathVision 8.0% vs 4.0%, MMMU 5.6% vs 2.4%); at most this could
+  add ~1.5 pts to the base model's MMMU score.
+- **Not comparable to published numbers.** Qwen reports MathVista 68.2 / MathVision 25.1 /
+  MMMU 58.6 for this model, using different prompts, GPT-based answer extraction and no image cap.
+  Every model in this stage goes through the pipeline above, so comparisons within the stage are fair.
+- Runs: `outputs/e4_1/e4_1_base_eval_20261129_101147` (base) and
+  `outputs/e4_1/e4_1_sft_baseline_20261127_191312` (SFT; `adapter_final` is the E4.2 starting point).
+
+These numbers are the baseline for all E4.2+ RL claims.

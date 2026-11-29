@@ -19,7 +19,7 @@ By tomorrow morning we will have a one-seed pilot answering one question: **does
 
 **Transfer guardrails (MathVista, MMMU).** A guardrail whose CI contains 0 is reported as "no detectable transfer cost; drops larger than |CI lower bound| are ruled out". *Revised 2026-11-29, before any GRPO result:* the earlier condition "CI lower bound below −2 pts" would have fired on noise alone, since with n = 1000 and ~12% discordant pairs the CI half-width is already ≈ ±2.1 pts (≈ ±4.5 pts for MMMU at n = 300).
 
-With n = 400 paired items and roughly 15% discordant pairs, the smallest effect this test can detect is about 4 pts. One seed is pilot evidence only; the roadmap gate (three seeds, E4.2) comes after tomorrow.
+With n = 400 paired items and roughly 15% discordant pairs, the smallest effect this test can detect is about 4 pts. *Revised 2026-11-29, before any GRPO result:* E4.1 showed 22–27% of items flipping between base and SFT. If GRPO vs SFT churns as much, the smallest reliably detectable effect on 400 items is about 6 pts, and somewhat more once the bootstrap resamples whole diagrams (400 items sit on 225 diagrams). Decision: keep n = 400 and report the realistic detectable effect alongside the verdict; a true 3–5 pt gain may read as "no measurable effect". One seed is pilot evidence only; the roadmap gate (three seeds, E4.2) comes after tomorrow.
 
 ## Starting point
 
