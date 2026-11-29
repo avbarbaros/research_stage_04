@@ -103,10 +103,19 @@ def check_environment(r: Report) -> Dict[str, str]:
             free, total = torch.cuda.mem_get_info(0)
             name = torch.cuda.get_device_name(0)
             versions["gpu"] = name
-            r.ok(f"GPU  {name}  total {total / 2**30:.1f} GiB, free {free / 2**30:.1f} GiB")
-            if free / 2**30 < 20:
-                r.warn("less than 20 GiB free — another process (e.g. a running eval) holds GPU "
-                       "memory; fine for preflight, not for the smoke test")
+            major, minor = torch.cuda.get_device_capability(0)
+            r.ok(f"GPU  {name}  total {total / 2**30:.1f} GiB, free {free / 2**30:.1f} GiB, "
+                 f"compute capability {major}.{minor}")
+            if total / 2**30 < 20:
+                r.warn(f"{name} has only {total / 2**30:.1f} GiB — the 7B model's bf16 weights "
+                       "alone need ~16.6 GB. Fine for Tasks 0–2 (no GPU work); Tasks 3–6 need "
+                       "an L4 (22.5 GiB) or larger")
+            elif total - free > 2 * 2**30:
+                r.warn(f"{(total - free) / 2**30:.1f} GiB already in use by another process "
+                       "(e.g. a running eval) — fine for preflight, not for the smoke test")
+            if major < 8:
+                r.warn(f"compute capability {major}.{minor} < 8.0: no native bf16 (it would be "
+                       "emulated, very slowly); E4.1 and E4.2 assume bf16")
         else:
             r.warn("no CUDA GPU visible — fine for preflight, required from Task 3 on")
     except Exception as e:

@@ -91,8 +91,8 @@ output_root: outputs
 # GRPOConfig; E4_2_preflight.py checks each one against the installed TRL.
 grpo:
   sft_adapter: /content/drive/MyDrive/MMRM/research_stage_04/outputs/e4_1/e4_1_sft_baseline_20261127_191312/adapter_final
-  train_file: data/e4_2/geoqa_rl_train.jsonl
-  test_file: data/e4_2/geoqa_test.jsonl
+  train_file: /content/drive/MyDrive/MMRM/research_stage_04/data/e4_2/geoqa_rl_train.jsonl   # Task 1 writes all split files here
+  test_file: /content/drive/MyDrive/MMRM/research_stage_04/data/e4_2/geoqa_test.jsonl
   num_generations: 8
   per_device_train_batch_size: 4      # completions per micro-batch
   gradient_accumulation_steps: 8      # 32 completions = 4 prompts per step
