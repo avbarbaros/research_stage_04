@@ -86,6 +86,23 @@ def _normalize_number(s: str) -> Optional[float]:
         return None
 
 
+def _numbers_match(pred: float, gt: float, gt_text: str,
+                   precision: Optional[int] = None) -> bool:
+    """
+    Numeric equality with a tolerance that fits the ground truth's form:
+      • precision given (MathVista floats) → equal after rounding to that many decimals
+      • integer ground truth ("150")      → exact (151 is NOT 150)
+      • other floats                      → 1% relative tolerance (abs 1e-6 at 0)
+    """
+    if precision is not None:
+        return round(pred, int(precision)) == round(gt, int(precision))
+    if re.fullmatch(r"-?\d+", gt_text.replace(",", "").strip()):
+        return abs(pred - gt) < 1e-9
+    if gt == 0:
+        return abs(pred) < 1e-6
+    return abs(pred - gt) / abs(gt) < 0.01
+
+
 # ── MathVista scorer ──────────────────────────────────────────────────────────
 
 def score_mathvista(response: str, gt_answer: str, metadata: Dict[str, Any]) -> bool:
@@ -131,16 +148,7 @@ def score_mathvista(response: str, gt_answer: str, metadata: Dict[str, Any]) -> 
         if pred_num is None or gt_num is None:
             return str(pred_text).strip().lower() == gt_answer.strip().lower()
 
-        # Use precision from metadata if available
-        precision = metadata.get("precision")
-        if precision is not None:
-            tol = 10 ** (-precision)
-            return abs(pred_num - gt_num) <= tol
-        else:
-            # Relative tolerance for large numbers, absolute for small
-            if gt_num == 0:
-                return abs(pred_num - gt_num) < 1e-6
-            return abs(pred_num - gt_num) / (abs(gt_num) + 1e-9) < 0.01
+        return _numbers_match(pred_num, gt_num, gt_answer, metadata.get("precision"))
 
 
 # ── MathVision scorer ─────────────────────────────────────────────────────────
@@ -149,10 +157,17 @@ def score_mathvision(response: str, gt_answer: str, metadata: Dict[str, Any]) ->
     """
     Score a MathVision response.
 
-    MathVision is competition math; answers are almost always numeric or simple
-    expressions. We extract the last \\boxed{} or last number and compare.
+    MathVision is competition math. Multiple-choice items have a letter (A–E)
+    as ground truth and are scored by letter; the rest are numeric/short
+    expressions, scored from the last \\boxed{} or last number.
     """
     response = _answer_region(response or "")
+    gt = gt_answer.strip()
+
+    # Multiple-choice items: ground truth is a letter (A–E) → compare letters
+    if len(gt) == 1 and gt in "ABCDE":
+        return _extract_choice_letter(response, metadata.get("choices")) == gt
+
     pred = _extract_boxed(response) or _extract_last_number(response)
     if pred is None:
         pred = response.strip().split()[-1] if response.strip() else ""
@@ -161,9 +176,7 @@ def score_mathvision(response: str, gt_answer: str, metadata: Dict[str, Any]) ->
     gt_num = _normalize_number(gt_answer)
 
     if pred_num is not None and gt_num is not None:
-        if gt_num == 0:
-            return abs(pred_num) < 1e-6
-        return abs(pred_num - gt_num) / (abs(gt_num) + 1e-9) < 0.01
+        return _numbers_match(pred_num, gt_num, gt_answer)
 
     # String fallback
     return str(pred).strip().lower() == gt_answer.strip().lower()

@@ -102,6 +102,12 @@ def parse_args() -> argparse.Namespace:
         help="Path to saved LoRA adapter directory (for --mode eval)",
     )
     p.add_argument(
+        "--base-only",
+        action="store_true",
+        help="With --mode eval: evaluate the base model WITHOUT any LoRA adapter "
+             "(the reference point for judging whether SFT helped)",
+    )
+    p.add_argument(
         "--run-dir",
         default=None,
         help="Existing run directory: required for --mode analyze; for train/eval "
@@ -452,6 +458,7 @@ def print_and_save_summary(results: Dict, run_dir: Path, cfg: Dict) -> None:
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "model": cfg["model"]["name"],
         "sft_dataset": cfg["sft"]["dataset_id"],
+        "evaluated_model": cfg.get("_evaluated_model", "sft"),
         "sft_max_samples": cfg["sft"].get("max_samples"),
         "results": {
             k: {
@@ -499,6 +506,11 @@ def main() -> None:
     args = parse_args()
     cfg = load_config(args.config, overrides=args.set or [])
     cfg["_no_wandb"] = args.no_wandb
+    if args.base_only:
+        if args.mode != "eval":
+            sys.exit("[error] --base-only only makes sense with --mode eval")
+        cfg.setdefault("wandb", {})["run_name"] = "e4_1_base_eval"
+    cfg["_evaluated_model"] = "base" if args.base_only else "sft"
 
     set_seed(cfg["seed"])
 
@@ -552,10 +564,13 @@ def main() -> None:
         if args.mode == "eval":
             # Fresh load — no LoRA applied yet
             model, processor = load_base_model(cfg)
-            checkpoint = args.checkpoint or str(run_dir / cfg["sft"].get("adapter_subdir", "adapter_final"))
-            print(f"[eval] Loading LoRA adapter from {checkpoint}")
-            from peft import PeftModel
-            model = PeftModel.from_pretrained(model, checkpoint)
+            if args.base_only:
+                print("[eval] Base model only — no LoRA adapter loaded")
+            else:
+                checkpoint = args.checkpoint or str(run_dir / cfg["sft"].get("adapter_subdir", "adapter_final"))
+                print(f"[eval] Loading LoRA adapter from {checkpoint}")
+                from peft import PeftModel
+                model = PeftModel.from_pretrained(model, checkpoint)
         # (if train_eval, model already has LoRA loaded from training)
 
         results: Dict = {}

@@ -340,6 +340,7 @@ def load_mathvision(
             "metadata": {
                 "subject": row.get("subject", ""),
                 "level": row.get("level", ""),
+                "choices": choices if isinstance(choices, list) else [],
                 "question_type": row.get("question_type", ""),
             },
         })
