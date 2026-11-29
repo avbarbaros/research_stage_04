@@ -117,6 +117,8 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 - GeoQA+ test is scored with `rewards.is_correct`. Other benchmarks use the existing scorers. Item subsets come from the same seed-42 sampling as E4.1, so ids match across models.
 - Also record per item: response token length, whether all four tags are present, whether generation hit the token limit.
 - **Accept:** run on 20 items per benchmark with the SFT adapter; scores print; rerunning skips done items.
+- *Result (2026-11-29, passed):* SFT adapter, 20 items each — GeoQA+ 60%, MathVista 50%, MMMU 60%, MathVision 40% (CIs ≈ ±20 pts); GeoQA+ tags ok 100%, no answer 0% (the SFT format and the strict reward-based scorer agree). Rerun: 0 items to run on all four. A tag is bound to one adapter and one `--limit`, so limited and full runs never mix.
+- *Change:* MathVision ran out of GPU memory at batch 16 (the fallback split it 8 + 8). Because a split depends on answer length, it could differ between models and change batch composition, so batch sizes are now per benchmark with headroom: GeoQA+ 16, MathVista / MMMU / MathVision 8. Each output line records the batch size it ran with; Task 7 flags items whose batch size differs between models. Estimated full evaluation per model ≈ 4 h (GeoQA+ ≈ 30 min).
 
 ### Task 5 — GRPO training (`E4_2_grpo.py`)
 
