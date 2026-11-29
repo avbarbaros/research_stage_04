@@ -105,6 +105,11 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 - Greedy, left padding (`processor.tokenizer.padding_side = "left"`), items sorted by prompt length, batch size from config (start at 16). Same chat template, image handling and `max_new_tokens=1024` as E4.1. Resumable JSONL, one line per item id.
 - Extend `load_mathvista` to keep `task`, `source`, `skills` from the row's metadata, so results can be split by task and GeoQA+-sourced items can be flagged.
 - **Accept**, parity check on 100 MathVista items vs the E4.1 batch-1 path: ≥ 95% identical extracted answers and accuracy within 1 pt. Print items/min for both.
+- *Result (2026-11-29):* accuracy identical (60.0 vs 60.0), but only 82% identical extracted answers (14% identical text), so the 95% rule failed. Diagnosis showed the rule rested on a wrong assumption, not a bug:
+  - the batched code at batch size 1 reproduces E4.1's batch-1 text on 20/20 items, and a batch-1 rerun reproduces the original E4.1 output on 100/100 (same prompt, template and image handling; batch-1 decoding is deterministic);
+  - a batch of 16 identical copies of one item (no padding) gives 16 identical outputs that differ from batch-1, for all 3 items tested: batch shape alone changes bf16 GEMM arithmetic, which flips near-tied tokens in greedy decoding (often the first word after `<SUMMARY>`);
+  - the interim check "≤ 2/100 differ within the first 20 characters" (8/100 observed) was mis-set: every response starts with the fixed tag `<SUMMARY> `, and the first word after it is a near-tie.
+- *Revised acceptance, met:* same code path (batch-size-1 reproduction 20/20), drift proven by the no-padding shape test, accuracy within 1 pt. **Batched generation accepted.** Speed 12.3 vs 3.1 items/min (4.0×, ≈ 4.9 s/item); peak GPU 22.9 GB at batch 16 (OOM fallback halves the batch). Implication: ~18% of MathVista answers flip under numerical noise alone, so both models in every E4.2 comparison are evaluated with the same batched harness and identical batch composition (batches are formed from prompts only).
 
 ### Task 4 — One evaluation harness (`E4_2_eval.py`)
 

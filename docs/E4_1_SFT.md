@@ -120,6 +120,7 @@ No difference is statistically significant, and on MathVista the interval is nar
 
 - The MathVista split by question type points in opposite directions (Instruct +3 on multiple choice, SFT +4 on free-form), but each subgroup has a CI of about ±5 points, so neither difference is reliable.
 - Per-subject results on MMMU and MathVision rest on 4–56 items each and swing widely in both directions (for example MMMU Chemistry −35, Physics +32 with about 20 items each). They are noise at this sample size and are not interpreted.
+- **Part of the flipping is decoding noise, not model difference.** A later check (E4.2, Task 3) evaluated the SFT model on 100 MathVista items twice with identical weights: one item at a time, and in batches of 16. Rerunning one item at a time reproduces the outputs exactly, but batching alone changes 18% of the extracted answers (accuracy stays the same, 60% vs 60%), because the GPU's bf16 arithmetic depends on batch size and greedy decoding flips near-tied tokens. So a sizeable share of the 22–27% of items that flip between the Instruct and SFT models would flip under any tiny perturbation; the net accuracy difference, not the flip count, is the meaningful measure.
 - The structured format makes answers easier to extract: the SFT model's no-answer rate is lower on MathVision and MMMU. If some of the Instruct model's unextracted answers were correct, its scores would rise slightly (at most about 1.5 points on MMMU), which would not change the conclusion.
 
 ## 4. Discussion
