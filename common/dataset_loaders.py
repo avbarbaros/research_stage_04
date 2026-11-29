@@ -290,6 +290,11 @@ def load_mathvista(
                 "answer_type": row.get("answer_type", ""),
                 "choices": row.get("choices") or [],
                 "precision": row.get("precision"),
+                # MathVista's own metadata: task (e.g. "geometry problem solving"),
+                # source dataset (e.g. "GeoQA+", overlapping LLaVA-CoT), skills
+                "task": (row.get("metadata") or {}).get("task", ""),
+                "source": (row.get("metadata") or {}).get("source", ""),
+                "skills": list((row.get("metadata") or {}).get("skills") or []),
             },
         })
 

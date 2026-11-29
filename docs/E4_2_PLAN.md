@@ -89,6 +89,7 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 - Drop held-out rows whose image path appears in the SFT subset. Group by image path, shuffle groups with seed 42, take 400 items as `geoqa_test.jsonl` and the rest as `geoqa_rl_train.jsonl`. Fields: `id`, `image`, `question`, `gt`, `choices`, `source`.
 - Also record the token length of the reference traces (p50, p95, p99) to set `max_completion_length`.
 - **Accept:** exactly 98,582 rows parse (as in E4.1) and the rebuilt 50,000 SFT ids equal `load_sft_dataset`'s output; 0 overlap between SFT, RL train and test (by id and by image); label parse rate ≥ 95%; 20 random items printed with their labels for a human check.
+- *Result (2026-11-29, passed):* 98,582 parsed; SFT ids identical to E4.1. Held-out GeoQA+ 5,550 rows, 5,535 labelled (99.7%); 2,670 dropped for sharing a diagram with SFT. **Test 400 items on 225 diagrams; RL train 2,464 prompts on 1,366 diagrams**; all overlaps 0. Reference-trace tokens (RL split): p50 325, p95 450, p99 520. Test items cluster by diagram (~1.8 per diagram): Task 7 should bootstrap over diagrams, not items.
 
 ### Task 2 — Rewards (`common/rewards.py`, `tests/test_rewards.py`)
 
@@ -96,6 +97,8 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 - TRL wrappers: `accuracy_reward(completions, gt, choices, **kw)` and `format_reward(completions, **kw)`. Each returns a list of floats and handles conversational completions (`[{"role": "assistant", "content": ...}]`).
 - pytest cases: bare letter, "(C)", "B. 5 MPa", option text instead of letter, degree signs and units, numbers like "40" vs "40.0", missing tags, two CONCLUSION blocks, empty conclusion.
 - **Accept:** all tests pass. Scoring each row's own reference trace against its label gives ≥ 98% correct (it should be ~100%).
+- *Added:* independent label audit (`E4_2_label_audit.py make-page`): 50 random test items judged by hand against the diagram. Pass rule fixed before judging: 0–2 wrong passes, ≥ 3 stops.
+- *Result (2026-11-29, passed):* 50 reward tests pass; reference check 100% on both splits. **Label audit: 0 wrong of 49 decidable items (1 unclear); label error rate 0%, 95% CI 0–7.3%.**
 
 ### Task 3 — Batched generation (`common/batched_generate.py`)
 
