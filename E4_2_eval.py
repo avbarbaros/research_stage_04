@@ -195,7 +195,9 @@ def main() -> None:
     p.add_argument("--benchmarks", default=",".join(BENCHMARKS),
                    help=f"comma-separated subset of {BENCHMARKS}")
     p.add_argument("--limit", type=int, default=None, help="first N items per benchmark (smoke test)")
-    p.add_argument("--batch-size", type=int, default=None, help="default: eval_e4_2.batch_size")
+    p.add_argument("--batch-size", type=int, default=None,
+                   help="override for all benchmarks (default: eval_e4_2.<bench>.batch_size, "
+                        "else eval_e4_2.batch_size)")
     p.add_argument("--score-only", action="store_true", help="re-score existing outputs, no generation")
     args = p.parse_args()
     cfg = load_config(args.config, overrides=args.set or [])
@@ -229,8 +231,10 @@ def main() -> None:
         meta_path.write_text(json.dumps({**_provenance(cfg, adapter), "limit": args.limit},
                                         indent=2, default=str))
 
-    bs = args.batch_size or int(cfg.get("eval_e4_2", {}).get("batch_size", 16))
-    print(f"[eval] tag {args.tag} · {out_dir} · benchmarks {benches} · batch {bs}"
+    ecfg = cfg.get("eval_e4_2", {})
+    batch = {b: int(args.batch_size or (ecfg.get(b) or {}).get("batch_size") or ecfg.get("batch_size", 16))
+             for b in benches}
+    print(f"[eval] tag {args.tag} · {out_dir} · benchmarks {benches} · batch {batch}"
           + (f" · limit {args.limit}" if args.limit else ""))
 
     from common.batched_generate import generate_batched
@@ -246,7 +250,7 @@ def main() -> None:
         if args.limit:
             items = items[: args.limit]
         stats = generate_batched(model, processor, items, out_dir / f"eval_{bench}.jsonl",
-                                 batch_size=bs, max_new_tokens=cfg["generation"]["max_new_tokens"],
+                                 batch_size=batch[bench], max_new_tokens=cfg["generation"]["max_new_tokens"],
                                  max_pixels=cfg["model"].get("max_pixels"), desc=bench,
                                  row_hook=add_tags)
         timing[bench] = stats

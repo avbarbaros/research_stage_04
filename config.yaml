@@ -119,8 +119,10 @@ grpo:
   seed: 42
 
 eval_e4_2:
-  batch_size: 16
-  geoqa_test: {max_samples: 400}
-  mathvista: {max_samples: 1000}
-  mmmu: {max_samples: 300}
-  mathvision: {max_samples: 300}
+  batch_size: 16                      # default; per-benchmark values below override it
+  # Batch sizes leave memory headroom so OOM splits (which change batch composition
+  # between models) don't happen: MathVision OOMed at 16 in the Task 4 smoke test.
+  geoqa_test: {max_samples: 400, batch_size: 16}    # small diagrams
+  mathvista: {max_samples: 1000, batch_size: 8}     # peak 22.9 GB at 16 (Task 3)
+  mmmu: {max_samples: 300, batch_size: 8}
+  mathvision: {max_samples: 300, batch_size: 8}
