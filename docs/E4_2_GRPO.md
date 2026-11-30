@@ -16,10 +16,10 @@ Stage 4 (RL post-training), experiment E4.2 · Qwen2.5-VL-7B-Instruct + E4.1 LoR
 | MathVision test (300) | Secondary | 20.3% | 22.7% | +2.3 [−3.0, +7.7] | (not tested) |
 
 - **In-domain gain.** On 400 unseen geometry problems (none of their diagrams seen in SFT or RL training), GRPO answered 61 items correctly that SFT got wrong and lost 40 that SFT got right: a net +5.2 points, about one in five SFT errors removed. The CI resamples whole diagrams, because the 400 items sit on 225 diagrams.
-- **No transfer cost.** On MathVista and MMMU accuracy did not fall; MathVista even trends upward. A MathVista drop larger than 0.4 points and an MMMU drop larger than 5.0 points are ruled out. An exploratory breakdown shows the MathVista trend is not only in-domain: about a third of it comes from GeoQA+-sourced items, and the largest part from visual question answering (§3).
+- **No transfer cost.** On MathVista and MMMU accuracy did not fall; MathVista even trends upward. A MathVista drop larger than 0.4 points and an MMMU drop larger than 5.0 points are ruled out. An exploratory breakdown shows about half of that MathVista trend is answer *readability*, not reasoning: GRPO more often gives an answer the scorer can read. Without those items the MathVista change is +1.1 points (§3).
 - **Steady learning curve.** GeoQA+ test accuracy rose monotonically: 71.5% (SFT) → 73.0% (step 50) → 74.5% (step 100) → 76.8% (step 120), with no sign of a plateau.
 - **Shorter answers.** GRPO answers are 7–15% shorter on every benchmark while the four-part format stayed intact (≥ 99% of answers well-formed).
-- **Caution.** The result rests on one training seed. The lower CI bound (+0.3) and p (0.046) sit just inside the thresholds, and the observed effect is below the smallest effect this test detects reliably (≈ 7 points). Effects that pass a test with this little power tend to be overestimated. Two more seeds are needed before this is a finding rather than a pilot result.
+- **Caution.** The result rests on one training seed. The lower CI bound (+0.3) and p (0.046) sit just inside the thresholds, and the observed effect is below the smallest effect this test detects reliably (≈ 7 points). Effects that pass a test with this little power tend to be overestimated. In addition, up to 7 of the 61 fixed items could be answers SFT stated unreadably rather than solved wrongly; this split has not been measured yet. Two more seeds are needed before this is a finding rather than a pilot result.
 
 ## 1. Context: where E4.2 starts
 
@@ -168,9 +168,31 @@ Where does MathVista's net change of +21 items (+2.1 points) come from? MathVist
 
 The five task rows partition all 1,000 items; the GeoQA+-sourced items are part of geometry problem solving.
 
-- **In-domain items gain most per item, but too few to be conclusive.** GeoQA+-sourced items improve by +11.3 points (+7 net items), the largest per-item gain, as expected from the training domain; with n = 62 the CI still includes 0. Seven of the +10 net items in geometry problem solving are GeoQA+-sourced, so the other 146 geometry items contribute only +3.
-- **The largest gain is outside the training domain.** Visual question answering gains +8.4 points (+15 net items, 19 vs 4 flips), the only subset whose CI excludes 0; p = 0.003 also passes a Bonferroni threshold for 7 subsets (0.007). The mechanism is unknown. One explanation that has not been ruled out is mundane: GRPO writes shorter answers with cleaner conclusions, so more of its answers may be *read* correctly by the scorer rather than *reasoned* correctly. This should be checked (answer-extraction failures per model in this subset) before it is reported as transfer.
-- **The other tasks are unchanged** (figure QA, textbook QA, math word problems: −1.5 to +1.1 points).
+**Answer extraction and length.** An answer the scorer cannot read counts as wrong. A model can therefore gain accuracy just by stating its answer more readably. To separate this from better reasoning, each flip was checked: *fixed via extraction* = wrong→right items where SFT's answer was unreadable; *broken via extraction* = right→wrong items where GRPO's was.
+
+| Subset | n | No answer, SFT | No answer, GRPO | Mean tokens, SFT | Mean tokens, GRPO | Wrong→right | of which fixed via extraction | Right→wrong | of which broken via extraction |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GeoQA+-sourced | 62 | 6.5% | 0.0% | 321 | 257 | 12 | 3 | 5 | 0 |
+| not GeoQA+-sourced | 938 | 4.7% | 3.5% | 255 | 239 | 77 | 9 | 63 | 2 |
+| Task: geometry problem solving | 208 | 2.9% | 0.5% | 351 | 303 | 27 | 4 | 17 | 1 |
+| Task: visual question answering | 179 | 23.5% | 17.3% | 197 | 189 | 19 | 8 | 4 | 0 |
+| Task: math word problem | 186 | 0.0% | 0.0% | 209 | 196 | 16 | 0 | 14 | 0 |
+| Task: figure question answering | 269 | 0.0% | 0.0% | 242 | 233 | 19 | 0 | 23 | 0 |
+| Task: textbook question answering | 158 | 0.0% | 0.6% | 298 | 276 | 8 | 0 | 10 | 1 |
+
+Counting only flips where both models gave a readable answer:
+
+| Subset | Wrong→right | Right→wrong | Net items | Δ (pts) | McNemar p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All MathVista (1000) | 77 | 66 | +11 | +1.1 | 0.40 |
+| GeoQA+-sourced (62) | 9 | 5 | +4 | +6.5 | 0.42 |
+| Visual question answering (179) | 11 | 4 | +7 | +3.9 | 0.12 |
+
+- **About half of the MathVista trend is readability.** Extraction-driven flips account for +10 of the +21 net items; without them MathVista changes by +1.1 points.
+- **The significant VQA gain is largely a format effect.** 8 of GRPO's 19 VQA fixes are items where SFT's answer could not be read. The remaining 11 vs 4 is no longer significant (p = 0.12). Both models also have far more unreadable answers on VQA (SFT 23.5%, GRPO 17.3%) than on any other task (0–3%), which points to a scorer limitation with VQA's free-form answers rather than to either model.
+- **In-domain geometry keeps a small, non-significant gain** on readable answers (GeoQA+-sourced: 9 vs 5).
+- **Shorter answers everywhere.** GRPO answers are shorter in every subset, most on in-domain geometry (GeoQA+-sourced 321 → 257 tokens).
+- **Conclusion: no evidence of reasoning transfer to MathVista.** The guardrail result stands as "no transfer cost". The apparent gains are mostly GRPO stating its answer more reliably, plus a small in-domain trend.
 
 ### Examples of changed answers (GeoQA+ test)
 
@@ -188,9 +210,10 @@ The full lists are in `outputs/e4_2/report/flips.md`.
 ## 4. Interpretation
 
 1. **A small RL budget moved in-domain accuracy.** On top of the SFT checkpoint, 480 RL prompts with a binary correctness reward improved held-out geometry accuracy by about 5 points. This is not a direct "SFT vs RL" comparison: E4.1 measured SFT on MathVista, MMMU and MathVision (no change there), while the GeoQA+ test cannot score the Instruct model, whose answers lack the CONCLUSION block the strict scorer requires. On MathVista, where both comparisons exist, neither SFT (0.0) nor GRPO (+2.1, CI includes 0) produced a significant change. How much of the GeoQA+ gain needs the SFT start is the question of E4.3.
-2. **The gain does not come at a cost elsewhere.** MathVista and MMMU are unchanged within their CIs; MathVista trends upward (+2.1). The exploratory breakdown shows this trend has two parts: in-domain geometry (GeoQA+-sourced items, +7 net items, not significant on 62 items) and, unexpectedly, visual question answering (+15 net items, the only significant subset). Until the VQA gain is checked for an answer-extraction effect, the safe statement is "no transfer cost", not "positive transfer".
+2. **The gain does not come at a cost elsewhere.** MathVista and MMMU are unchanged within their CIs; MathVista trends upward (+2.1). The exploratory breakdown shows about half of this trend is answer readability (GRPO more often states an answer the scorer can read), and the significant-looking VQA gain is mostly that. On readable answers alone MathVista changes by +1.1 points. The result is "no transfer cost", not "positive transfer".
 3. **Shorter answers, not longer.** Unlike reports of RL lengthening reasoning ("aha moments"), answers became shorter here. With Dr. GRPO the loss has no built-in length preference, so the shortening is what the reward favoured: more concise traces that more often end in the right answer.
-4. **How much to trust it.** The primary test passes, but narrowly, with one seed and an effect smaller than the test's 80%-power detectable effect (≈ 7.2 points). Under these conditions the true effect is likely smaller than +5.2 (a significant result from a low-power test is biased upward). The monotone learning curve and the absence of any guardrail cost make a real but modest effect the most plausible reading.
+4. **Format vs reasoning on the primary endpoint.** On MathVista, about half of GRPO's gain came from more readable answers. The same can apply to GeoQA+: SFT left 1.8% of test answers unreadable (7 items), so at most 7 of GRPO's 61 fixes can be readability. In the worst case, reasoning-only flips would be 54 vs 40 (≈ +3.5 points, p ≈ 0.18). The pre-registered verdict is unaffected (an unreadable answer is wrong by design, and stating answers readably is part of what the rewards train), but the size of the *reasoning* gain is not yet separated from the format gain.
+5. **How much to trust it.** The primary test passes, but narrowly, with one seed and an effect smaller than the test's 80%-power detectable effect (≈ 7.2 points). Under these conditions the true effect is likely smaller than +5.2 (a significant result from a low-power test is biased upward). The monotone learning curve and the absence of any guardrail cost make a real but modest effect the most plausible reading.
 
 ## 5. Deviations from the original plan
 
@@ -218,10 +241,11 @@ All were decided and recorded before any GRPO result existed.
 ## 7. Next steps
 
 1. **Seeds 43 and 44** of the same run, same splits and harness, to turn the pilot into the roadmap's E4.2 gate and measure run-to-run spread.
-2. **Check the MathVista VQA gain** (+8.4 points, exploratory): compare answer-extraction failures and answer lengths of the two models on these 179 items, and read the 19 items GRPO fixed. If it holds, test it on a second VQA benchmark before calling it transfer.
-3. **E4.3: GRPO from the Instruct model directly.** Since SFT gave no accuracy gain, this tests whether SFT before RL is worth doing at all.
-4. **Longer training or a higher learning rate** (2 × 10⁻⁵): the learning curve had not flattened at step 120.
-5. **E4.5:** use the length shift observed here as a starting point for the accuracy-versus-reasoning-length audit.
+2. **Split the primary endpoint into format and reasoning gains:** apply the same extraction breakdown to the GeoQA+ test (at most 7 of the 61 fixes can be readability).
+3. **Inspect MathVista VQA scoring:** 17–24% of VQA answers are unreadable for both models, far above other tasks. Check whether the scorer misses valid free-form answers.
+4. **E4.3: GRPO from the Instruct model directly.** Since SFT gave no accuracy gain, this tests whether SFT before RL is worth doing at all.
+5. **Longer training or a higher learning rate** (2 × 10⁻⁵): the learning curve had not flattened at step 120.
+6. **E4.5:** use the length shift observed here as a starting point for the accuracy-versus-reasoning-length audit.
 
 ## 8. Reproduction
 

@@ -115,6 +115,61 @@ def process_metrics(rows: Dict[str, dict], correct: Dict[str, int]) -> dict:
     return out
 
 
+# ── Format vs reasoning: answer-extraction split ──────────────────────────────
+
+def extraction_split(bench: str, r: dict, sft: Dict[str, dict], grpo: Dict[str, dict], n_boot: int) -> dict:
+    """
+    How much of Δ is answer readability rather than reasoning?
+    An unreadable answer (scorer finds no answer) counts as wrong, so a model
+    can gain just by stating answers readably. Extraction-driven flips are
+      fixed via extraction : SFT wrong because its answer was unreadable, GRPO right
+      broken via extraction: SFT right, GRPO wrong because its answer was unreadable
+    The readable-only Δ treats those flips as unchanged (GRPO's score set to SFT's
+    on those items); GeoQA+ resamples diagrams for its CI, like the primary endpoint.
+    Descriptive: the pre-registered verdict always uses the full Δ.
+    """
+    from E4_2_eval import _answer_found
+    ids, a, b = r["ids"], r["a"], r["b"]
+    fs = [_answer_found(bench, sft[i]) for i in ids]
+    fg = [_answer_found(bench, grpo[i]) for i in ids]
+    fixed_ex = [y and not x and not f for x, y, f in zip(a, b, fs)]
+    broken_ex = [x and not y and not g for x, y, g in zip(a, b, fg)]
+    b_read = [x if (fe or be) else y for x, y, fe, be in zip(a, b, fixed_ex, broken_ex)]
+    clusters = [(sft[i].get("metadata") or {}).get("image", i) for i in ids] if bench == "geoqa_test" else None
+    bt = paired_bootstrap(a, b_read, n=n_boot, seed=0, clusters=clusters)
+    rw, wr = discordant(a, b_read)
+    n = len(ids)
+    return {"no_answer_sft": sum(not f for f in fs) / n, "no_answer_grpo": sum(not g for g in fg) / n,
+            "fixed_via_extraction": sum(fixed_ex), "broken_via_extraction": sum(broken_ex),
+            "extraction_net_items": sum(fixed_ex) - sum(broken_ex),
+            "readable_right_to_wrong": rw, "readable_wrong_to_right": wr,
+            "readable_delta": bt["delta"], "readable_ci_lo": bt["ci_lo"], "readable_ci_hi": bt["ci_hi"],
+            "readable_mcnemar_p": mcnemar_exact(rw, wr),
+            "ci_method": "diagrams" if clusters else "items"}
+
+
+def write_extraction_split(out: Path, res: Dict[str, dict]) -> None:
+    lines = ["# Format vs reasoning: how much of Δ is answer readability? (descriptive)\n",
+             "\nAn answer the scorer cannot read counts as wrong. *Fixed via extraction* = wrong→right items "
+             "where SFT's answer was unreadable; *broken via extraction* = right→wrong items where GRPO's was. "
+             "*Readable-only Δ* counts those flips as unchanged, i.e. the change on answers both models "
+             "stated readably. The pre-registered verdict uses the full Δ.\n\n",
+             "| benchmark | n | no answer SFT | no answer GRPO | Δ full (pts) | fixed via extraction | "
+             "broken via extraction | readable wrong→right | readable right→wrong | readable-only Δ (pts) | "
+             "95% CI | CI over | McNemar p |\n",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|\n"]
+    for b in BENCHES:
+        if b not in res or "extraction" not in res[b]:
+            continue
+        r, x = res[b], res[b]["extraction"]
+        lines.append(f"| {NAMES[b]} | {r['n']} | {100 * x['no_answer_sft']:.1f}% | {100 * x['no_answer_grpo']:.1f}% | "
+                     f"{pct(r['delta'])} | {x['fixed_via_extraction']} | {x['broken_via_extraction']} | "
+                     f"{x['readable_wrong_to_right']} | {x['readable_right_to_wrong']} | {pct(x['readable_delta'])} | "
+                     f"[{pct(x['readable_ci_lo'])}, {pct(x['readable_ci_hi'])}] | {x['ci_method']} | "
+                     f"{x['readable_mcnemar_p']:.3f} |\n")
+    (out / "extraction_split.md").write_text("".join(lines))
+
+
 # ── MathVista subsets (exploratory) ───────────────────────────────────────────
 
 def mathvista_subsets(r: dict, rows: Dict[str, dict], n_boot: int,
@@ -366,6 +421,7 @@ def main() -> None:
             print(f"[report] {b}: missing in {'SFT' if not sft else 'GRPO'} — skipped")
             continue
         res[b] = compare(b, sft, grpo, args.n_boot)
+        res[b]["extraction"] = extraction_split(b, res[b], sft, grpo, args.n_boot)
         if b == "mathvista":
             res[b]["subsets"] = mathvista_subsets(res[b], sft, args.n_boot, grpo_rows=grpo)
         for tag, rows, corr in (("sft", sft, res[b]["a"]), ("grpo", grpo, res[b]["b"])):
@@ -404,6 +460,7 @@ def main() -> None:
     if res.get("mathvista", {}).get("subsets"):
         m = res["mathvista"]
         write_mathvista_subsets(out, m["subsets"], m["wrong_to_right"] - m["right_to_wrong"])
+    write_extraction_split(out, res)
     write_verdict(out, res, v, health, curve)
     write_summary(out, res, v, health, curve, proc, cfg, args, eval_dir)
     print((out / "verdict.md").read_text())
@@ -468,6 +525,15 @@ def write_verdict(out: Path, res, v, health, curve) -> None:
         f"exact McNemar p = {p['mcnemar_p']:.3f} ({p['wrong_to_right']} wrong→right vs {p['right_to_wrong']} right→wrong).\n",
         f"- Smallest effect this test could detect with 80% power: ≈ {100 * p['detectable_effect']:.1f} pts.\n",
     ]
+    x = p.get("extraction")
+    if x:
+        lines.append(f"- Format vs reasoning (descriptive, see extraction_split.md): {x['fixed_via_extraction']} of the "
+                     f"{p['wrong_to_right']} fixes were answers SFT stated unreadably, {x['broken_via_extraction']} of the "
+                     f"{p['right_to_wrong']} breaks were answers GRPO stated unreadably (unreadable: SFT "
+                     f"{100 * x['no_answer_sft']:.1f}%, GRPO {100 * x['no_answer_grpo']:.1f}%). Readable-only Δ = "
+                     f"{pct(x['readable_delta'])} pts, 95% CI [{pct(x['readable_ci_lo'])}, {pct(x['readable_ci_hi'])}], "
+                     f"McNemar p = {x['readable_mcnemar_p']:.3f} ({x['readable_wrong_to_right']} vs "
+                     f"{x['readable_right_to_wrong']}).\n")
     for g, txt in v["guardrails"].items():
         lines.append(f"- {NAMES[g]} guardrail: {txt}.\n")
     geo = next((x for x in res.get("mathvista", {}).get("subsets", []) if x["subset"] == "GeoQA+-sourced"), None)
