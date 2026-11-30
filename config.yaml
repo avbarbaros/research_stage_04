@@ -112,7 +112,7 @@ grpo:
   num_iterations: 1
   epsilon: 0.2
   reward_weights: [1.0, 0.1]          # accuracy, format
-  max_steps: 200
+  max_steps: 120                      # plan fallback: smoke test 127 s/step > 90 s/step (≈ 4.2 h)
   save_steps: 25
   logging_steps: 1
   log_completions: false              # TRL's W&B table can't hold multimodal prompts (crashed the smoke test); E4_2_grpo saves samples itself

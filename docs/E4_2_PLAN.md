@@ -129,10 +129,13 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 - Checkpoints every 25 steps into a Drive run dir; `--run-dir` resumes the latest one, as in E4.1. Save the final adapter as `adapter_final`.
 - `--smoke` flag: 5 steps, 8 prompts, `num_generations=4`.
 - **Accept (smoke):** runs end to end; reward values are non-zero and vary; peak memory < 21 GB; adapter saves and reloads. Before step 1, greedy outputs on 5 test items match the SFT eval JSONL (proves the starting policy is E4.1).
+- *Changes before the smoke test:* batch 2 × 16 accumulation (same 32 completions); the step-0 check compares against the Task 4 `sft_smoke` GeoQA+ outputs (same harness and batches) instead of an E4.1 file; acceptance also requires non-zero gradients, because all-truncated batches are masked and train on nothing; `log_completions: false` (TRL's W&B table cannot hold multimodal prompts and crashed the first attempt), samples are saved by the script with item id and image path.
+- *Result (2026-11-30, passed):* trainable parameters 47,589,376 = adapter; step-0 policy reproduces the SFT evaluation (20/20 identical answers and text); rewards 0.44–0.66 per step; grad norm 0.040–0.059; peak GPU 19.4 GB; truncated completions 0–3%; zero-variance groups 12.5–37.5%; adapter saves and reloads. **Median 126.9 s/step** > 90 s, so the pre-registered fallback applies: **`max_steps` 120** (≈ 4.2 h, 480 prompts). One sampled caption described the wrong figure; none of the batch's other prompts had that figure, so it is a temperature-1.0 hallucination, not an image mix-up.
 
 ### Task 6 — Full run and chained eval
 
 One notebook cell that trains, then evaluates `adapter_final` on all four benchmarks and `checkpoint-100` on GeoQA+ test only. All writes go to Drive.
+- *Revised with `max_steps` 120:* also evaluate `checkpoint-50` on GeoQA+, so the learning curve has points at steps 0, 50, 100 and 120 (100 and 120 alone are too close). Evaluation order puts the primary endpoint first: final + checkpoints on GeoQA+, then the three transfer benchmarks.
 - *SFT baseline with the E4.2 harness (2026-11-29, tag `sft`):* GeoQA+ test **71.5%** (286/400, CI 66.9–75.7; tags ok 100%, no answer 1.8%) · MathVista 61.2% (1000) · MMMU 50.7% (300) · MathVision 20.3% (300). MathVision is 5.4 pts below the E4.1 batch-1 result on the same 300 items (25.7%), more than batch drift usually explains; a paired batch-1 vs batched comparison is pending. This does not affect E4.2 validity (SFT and GRPO use the same harness), only interpretation.
 
 ### Task 7 — Statistics and report (`common/stats.py`, `E4_2_report.py`)
