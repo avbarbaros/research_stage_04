@@ -255,7 +255,7 @@ All were decided and recorded before any GRPO result existed.
 
 ## 7. Next steps
 
-1. **Seeds 43 and 44** of the same run, same splits and harness, to turn the pilot into the roadmap's E4.2 gate and measure run-to-run spread.
+1. **Seeds 43 and 44** of the same run, same splits and harness, to turn the pilot into the roadmap's E4.2 gate and measure run-to-run spread. *Deferred (2026-11-30): not run because of time; all E4.2 claims are therefore pilot evidence from one seed.*
 2. **Judge the seed replications on both Δs:** the pre-registered full Δ, and the readable-only Δ as the measure of the reasoning gain (+4.0 here, CI [−1.0, +9.0]). Pooling three seeds should narrow that interval enough to confirm or rule out a reasoning gain of this size.
 3. **Inspect MathVista VQA scoring:** 17–24% of VQA answers are unreadable for both models, far above other tasks. Check whether the scorer misses valid free-form answers.
 4. **E4.3: GRPO from the Instruct model directly.** Since SFT gave no accuracy gain, this tests whether SFT before RL is worth doing at all.

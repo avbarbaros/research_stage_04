@@ -7,8 +7,8 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 
 | ID   | Script                   | Status | Description |
 |------|--------------------------|--------|-------------|
-| E4.1 | `E4_1_sft_baseline.py`   | ✅     | SFT on LLaVA-CoT-100k; eval on MathVista / MathVision / MMMU |
-| E4.2 | `E4_2_grpo.py`           | —      | GRPO reproduction (VLM-R1 / EasyR1) |
+| E4.1 | `E4_1_sft_baseline.py`   | ✅     | SFT on LLaVA-CoT-100k; eval on MathVista / MathVision / MMMU — [report](docs/E4_1_SFT.md) |
+| E4.2 | `E4_2_grpo.py`           | 🟡 pilot (1 seed) | GRPO (TRL, Dr. GRPO) on the E4.1 SFT adapter; held-out GeoQA+ — [report](docs/E4_2_GRPO.md), [plan](docs/E4_2_PLAN.md) |
 | E4.3 | `E4_3_cold_start.py`     | —      | Ablation: cold-start CoT vs RL-only |
 | E4.4 | `E4_4_reward_surgery.py` | —      | Novel reward component (grounding-consistency) |
 | E4.5 | `E4_5_overthinking.py`   | —      | Accuracy vs reasoning-length audit |
@@ -22,8 +22,12 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 pip install torch torchvision transformers accelerate datasets peft trl \
             pyyaml huggingface_hub wandb flash-attn pillow packaging
 
+#    E4.2 was run with these versions (TRL's GRPO API changes between releases):
+pip install "trl==1.19.0" "transformers==5.22.1"
+
 # 2. Validate environment
 python setup.py
+python E4_2_preflight.py          # E4.2 only: checks adapter, TRL GRPOConfig, data
 
 # 3. (Optional) login to HuggingFace for gated models
 huggingface-cli login
@@ -108,19 +112,73 @@ Config overrides use dot-notation:
 --set model.use_flash_attn=false                # if flash-attn not installed
 ```
 
+## E4.2 — GRPO on the SFT checkpoint
+
+Pipeline (all settings in the `grpo:` and `eval_e4_2:` blocks of `config.yaml`; put `--set` last):
+
+```bash
+OUT=/content/drive/MyDrive/MMRM/research_stage_04/outputs
+
+# 0. Preflight (read-only): adapter, library versions, every GRPOConfig key vs the installed TRL
+python E4_2_preflight.py --set output_root=$OUT
+
+# 1. Held-out GeoQA+ splits (rebuilds the E4.1 SFT subset, splits by diagram; CPU only)
+python E4_2_build_splits.py --assume-images-present
+
+# 2. Rewards: unit tests, reference check, hand audit of 50 test labels
+python -m pytest tests/ -q
+python E4_2_label_audit.py reference-check
+python setup.py --only-prefix geoqa+ --image-out-dir /content/drive/MyDrive/MMRM/research_stage_04/data/llava_cot_images
+python E4_2_label_audit.py make-page          # then: E4_2_label_audit.py summarize <results.json>
+
+# 3. Batched-generation parity check against the E4.1 batch-1 path (L4)
+python E4_2_parity_check.py --set output_root=$OUT
+
+# 4. SFT baseline with the E4.2 harness (same items and batches for every model)
+python E4_2_eval.py --adapter $OUT/e4_1/<sft_run>/adapter_final --tag sft --set output_root=$OUT
+
+# 5. GRPO: smoke test (5 steps), then the full run (resumable with the same --run-dir)
+python E4_2_grpo.py --smoke --set output_root=$OUT
+python E4_2_grpo.py --run-dir $OUT/e4_2/e4_2_grpo_s42 --set output_root=$OUT
+
+# 6. Evaluate the final adapter and two checkpoints
+python E4_2_eval.py --adapter $OUT/e4_2/e4_2_grpo_s42/adapter_final --tag grpo_s42 --set output_root=$OUT
+python E4_2_eval.py --adapter $OUT/e4_2/e4_2_grpo_s42/checkpoints/checkpoint-50  --tag grpo_s42_ckpt50  --benchmarks geoqa_test --set output_root=$OUT
+python E4_2_eval.py --adapter $OUT/e4_2/e4_2_grpo_s42/checkpoints/checkpoint-100 --tag grpo_s42_ckpt100 --benchmarks geoqa_test --set output_root=$OUT
+
+# 7. Statistics, figures and the pre-registered verdict (CPU only)
+python E4_2_report.py --set output_root=$OUT
+```
+
+Report outputs in `outputs/e4_2/report/`: `verdict.md`, `results_table.md/.csv`,
+`extraction_split.md`, `mathvista_subsets.md`, `flips.md`, four figures and `summary.json`.
+
 ## Repository layout
 
 ```
 research_stage_04/
 ├── config.yaml                 # all experiment parameters
-├── setup.py                    # environment check
-├── E4_1_sft_baseline.py        # SFT + eval
+├── setup.py                    # environment check + image setup (--only-prefix for subsets)
+├── E4_1_sft_baseline.py        # SFT + eval (E4.1)
+├── compare_runs.py             # paired comparison of two eval runs (E4.1)
+├── E4_2_preflight.py           # E4.2 Task 0: environment / adapter / TRL checks
+├── E4_2_build_splits.py        # E4.2 Task 1: held-out GeoQA+ RL and test splits
+├── E4_2_label_audit.py         # E4.2 Task 2: reference check + hand label audit page
+├── E4_2_parity_check.py        # E4.2 Task 3: batched vs batch-1 generation parity
+├── E4_2_eval.py                # E4.2 Task 4: one evaluation harness for every model
+├── E4_2_grpo.py                # E4.2 Task 5: GRPO training (TRL)
+├── E4_2_report.py              # E4.2 Task 7: statistics, figures, verdict
 ├── common/
 │   ├── config.py               # config loading, run dirs, seeds
-│   ├── dataset_loaders.py      # SFT data + eval benchmarks
+│   ├── dataset_loaders.py      # SFT data + eval benchmarks (images decoded lazily)
 │   ├── scoring_logic.py        # answer extraction + accuracy
-│   └── collator.py             # VLM data collator (label masking)
-├── docs/                       # result write-ups
+│   ├── collator.py             # VLM data collator (label masking)
+│   ├── e4_2_data.py            # GeoQA+ choice parsing and CONCLUSION → label
+│   ├── rewards.py              # GRPO accuracy and format rewards (= GeoQA+ scorer)
+│   ├── batched_generate.py     # batched greedy generation (left padding, resumable)
+│   └── stats.py                # paired bootstrap (item / cluster), McNemar, Wilson
+├── tests/                      # pytest: rewards, scoring, stats, verdict rule
+├── docs/                       # plans and result write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO)
 └── outputs/                    # git-ignored run artifacts
 ```
 
@@ -151,3 +209,39 @@ paired over items: 95% bootstrap CI and exact McNemar test (`compare_runs.py`).
   `outputs/e4_1/e4_1_sft_baseline_20261127_191312` (SFT; `adapter_final` is the E4.2 starting point).
 
 These numbers are the baseline for all E4.2+ RL claims.
+
+## Results — E4.2 (SFT vs SFT + GRPO, pilot, 1 seed)
+
+GRPO (Dr. GRPO loss, no KL, 8 completions per prompt) on 480 held-out GeoQA+ prompts, 120 steps
+(197.5 min on one L4), starting from the E4.1 adapter. Both models evaluated with `E4_2_eval.py`:
+same items, prompt, batched greedy decoding and batch composition. Decision rule fixed before
+training (`docs/E4_2_PLAN.md`); full write-up in [`docs/E4_2_GRPO.md`](docs/E4_2_GRPO.md).
+
+| Benchmark (n) | Role | SFT | SFT + GRPO | Δ [95% CI] | McNemar p |
+|---|---|---:|---:|---|---:|
+| GeoQA+ held-out test (400) | primary | 71.5% | 76.8% | **+5.2** [+0.3, +10.3]¹ | 0.046 |
+| MathVista testmini (1000) | guardrail | 61.2% | 63.3% | +2.1 [−0.4, +4.5] | — |
+| MMMU validation (300) | guardrail | 50.7% | 50.7% | 0.0 [−5.0, +5.3] | — |
+| MathVision test (300) | secondary | 20.3% | 22.7% | +2.3 [−3.0, +7.7] | — |
+
+¹ Bootstrap over the 225 diagrams the 400 test items are drawn on.
+
+- **Verdict (pre-registered rule): RL helps (pilot)** — Δ ≥ +3 pts, CI lower bound > 0, p < 0.05 —
+  with a thin margin; no transfer cost on MathVista or MMMU.
+- **Learning curve** (GeoQA+ test): 71.5% (SFT) → 73.0% (step 50) → 74.5% (step 100) → 76.8% (step 120).
+- **Format vs reasoning.** 5 of GRPO's 61 GeoQA+ fixes are answers SFT stated unreadably. On answers
+  both models stated readably the gain is +4.0 pts [−1.0, +9.0] (p = 0.125): mostly reasoning, but
+  that part alone is not confirmed by one seed. About half of the MathVista and MathVision trends
+  is readability (readable-only +1.1 and +1.3 pts).
+- **Shorter answers:** 7–15% fewer tokens on every benchmark; four-tag format kept (≥ 99%).
+- **Limits:** one seed; effect below the test's 80%-power detectable effect (≈ 7 pts), so it is
+  likely overestimated. Multi-seed replication was not run (time).
+
+## Progress log
+
+| Date | Experiment | Result | Decision it informs |
+|---|---|---|---|
+| 2026-11-29 | E4.1 SFT vs Instruct | No accuracy change on MathVista / MathVision / MMMU (Δ 0.0, −1.0, −1.2 pts, all n.s.); format learned | SFT adapter adopted as E4.2 starting point; no accuracy head start from SFT, which makes E4.3 (RL from Instruct) a key comparison |
+| 2026-11-29 | E4.2 Tasks 0–4 | Splits (2,464 RL / 400 test, diagram-disjoint), labels audited (0/49 wrong), batched eval accepted (bf16 batch drift diagnosed), SFT baseline 71.5% on GeoQA+ | Harness fixed for all E4.2 models |
+| 2026-11-30 | E4.2 GRPO pilot (seed 42) | GeoQA+ +5.2 pts [+0.3, +10.3], p = 0.046 → "RL helps (pilot)"; no transfer cost; readable-only gain +4.0 [−1.0, +9.0] | RL is worth pursuing on this setup; the reasoning gain needs replication (seeds 43/44) before it is a finding |
+| 2026-11-30 | E4.2 replication | Seeds 43/44 not run (time constraint) | E4.2 stays "pilot (1 seed)"; claims limited to pilot evidence |

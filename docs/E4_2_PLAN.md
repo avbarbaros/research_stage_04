@@ -149,6 +149,7 @@ One notebook cell that trains, then evaluates `adapter_final` on all four benchm
 ### Task 8 — Bookkeeping
 
 Add an E4.2 section to the README, mark E4.2 "pilot (1 seed)" in the experiment table, and add a progress-log row: date, result, the decision it informs.
+- *Result (2026-11-30, done):* README has the E4.2 pipeline, results table and a progress log; E4.2 is marked "pilot (1 seed)". Seeds 43/44 (the roadmap gate) were not run because of time; E4.2 remains pilot evidence.
 
 ### `config.yaml` block to add
 
