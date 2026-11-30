@@ -115,6 +115,49 @@ def process_metrics(rows: Dict[str, dict], correct: Dict[str, int]) -> dict:
     return out
 
 
+# ── MathVista subsets (exploratory) ───────────────────────────────────────────
+
+def mathvista_subsets(r: dict, rows: Dict[str, dict], n_boot: int) -> List[dict]:
+    """
+    Paired SFT→GRPO comparison on MathVista subsets defined by MathVista's own
+    metadata: items sourced from GeoQA+ (the RL training domain, also part of
+    LLaVA-CoT), the rest, and each task. Exploratory, decided after the main
+    result: CIs are descriptive (no multiplicity correction), subsets are small.
+    """
+    meta = {i: rows[i].get("metadata") or {} for i in r["ids"]}
+    is_geoqa = lambda i: "geoqa" in str(meta[i].get("source", "")).lower()
+    groups = [("GeoQA+-sourced", is_geoqa), ("not GeoQA+-sourced", lambda i: not is_geoqa(i))]
+    for t in sorted({str(m.get("task") or "unknown") for m in meta.values()}):
+        groups.append((f"task: {t}", lambda i, t=t: str(meta[i].get("task") or "unknown") == t))
+    out = []
+    for name, keep in groups:
+        idx = [k for k, i in enumerate(r["ids"]) if keep(i)]
+        if not idx:
+            continue
+        a, b = [r["a"][k] for k in idx], [r["b"][k] for k in idx]
+        bt = paired_bootstrap(a, b, n=n_boot, seed=0)
+        rw, wr = discordant(a, b)
+        out.append({"subset": name, "n": len(idx), "acc_sft": sum(a) / len(a), "acc_grpo": sum(b) / len(b),
+                    "delta": bt["delta"], "ci_lo": bt["ci_lo"], "ci_hi": bt["ci_hi"],
+                    "right_to_wrong": rw, "wrong_to_right": wr, "mcnemar_p": mcnemar_exact(rw, wr),
+                    "net_items": wr - rw})
+    return out
+
+
+def write_mathvista_subsets(out: Path, subsets: List[dict], total_net: int) -> None:
+    lines = ["# MathVista testmini: where does the SFT → GRPO change come from? (exploratory)\n",
+             "\nSubsets from MathVista's own metadata (`source`, `task`). Decided after the main result; "
+             "CIs are item-bootstrap and descriptive (no multiplicity correction). "
+             f"Net change over all 1000 items: {total_net:+d} items.\n\n",
+             "| subset | n | SFT | GRPO | Δ (pts) | 95% CI | right→wrong | wrong→right | net items | McNemar p |\n",
+             "|---|---:|---:|---:|---:|---|---:|---:|---:|---:|\n"]
+    for x in subsets:
+        lines.append(f"| {x['subset']} | {x['n']} | {100 * x['acc_sft']:.1f} | {100 * x['acc_grpo']:.1f} | "
+                     f"{pct(x['delta'])} | [{pct(x['ci_lo'])}, {pct(x['ci_hi'])}] | {x['right_to_wrong']} | "
+                     f"{x['wrong_to_right']} | {x['net_items']:+d} | {x['mcnemar_p']:.3f} |\n")
+    (out / "mathvista_subsets.md").write_text("".join(lines))
+
+
 # ── Verdict ───────────────────────────────────────────────────────────────────
 
 def verdict(res: Dict[str, dict]) -> dict:
@@ -286,6 +329,8 @@ def main() -> None:
             print(f"[report] {b}: missing in {'SFT' if not sft else 'GRPO'} — skipped")
             continue
         res[b] = compare(b, sft, grpo, args.n_boot)
+        if b == "mathvista":
+            res[b]["subsets"] = mathvista_subsets(res[b], sft, args.n_boot)
         for tag, rows, corr in (("sft", sft, res[b]["a"]), ("grpo", grpo, res[b]["b"])):
             m = process_metrics(rows, dict(zip(res[b]["ids"], corr)))
             m["_lens"] = [rows[i].get("n_new_tokens", 0) for i in res[b]["ids"]]
@@ -319,6 +364,9 @@ def main() -> None:
     figures(out, res, log, curve, proc)
     write_tables(out, res)
     write_flips(out, res, eval_dir, args)
+    if res.get("mathvista", {}).get("subsets"):
+        m = res["mathvista"]
+        write_mathvista_subsets(out, m["subsets"], m["wrong_to_right"] - m["right_to_wrong"])
     write_verdict(out, res, v, health, curve)
     write_summary(out, res, v, health, curve, proc, cfg, args, eval_dir)
     print((out / "verdict.md").read_text())
@@ -385,6 +433,13 @@ def write_verdict(out: Path, res, v, health, curve) -> None:
     ]
     for g, txt in v["guardrails"].items():
         lines.append(f"- {NAMES[g]} guardrail: {txt}.\n")
+    geo = next((x for x in res.get("mathvista", {}).get("subsets", []) if x["subset"] == "GeoQA+-sourced"), None)
+    rest = next((x for x in res.get("mathvista", {}).get("subsets", []) if x["subset"] == "not GeoQA+-sourced"), None)
+    if geo and rest:
+        lines.append(f"- MathVista by source (exploratory, see mathvista_subsets.md): GeoQA+-sourced items "
+                     f"(n = {geo['n']}) Δ {pct(geo['delta'])} pts [{pct(geo['ci_lo'])}, {pct(geo['ci_hi'])}], "
+                     f"net {geo['net_items']:+d} items; all other items (n = {rest['n']}) Δ {pct(rest['delta'])} pts "
+                     f"[{pct(rest['ci_lo'])}, {pct(rest['ci_hi'])}], net {rest['net_items']:+d} items.\n")
     if "mathvision" in res:
         m = res["mathvision"]
         lines.append(f"- MathVision (secondary, trend only): Δ {pct(m['delta'])} pts, "
