@@ -135,6 +135,7 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 ### Task 6 — Full run and chained eval
 
 One notebook cell that trains, then evaluates `adapter_final` on all four benchmarks and `checkpoint-100` on GeoQA+ test only. All writes go to Drive.
+- *Training result (2026-11-30, run `e4_2_grpo_s42`):* 120 steps (480 prompts, 19.5% of the RL pool) in 197.5 min (median 95 s/step), peak GPU 19.5 GB; all seven acceptance checks pass. Format reward 0.91–1.00 throughout; truncated completions in 3 of 120 steps (one completion each); zero-variance groups ≈ 27% on average (one step at 100%). Sampled training accuracy 0.62 (steps 1–25) → 0.67 (steps 101–120), within step-to-step noise (4 prompts per step at temperature 1.0); mean completion length ≈ 341 → ≈ 303 tokens.
 - *Revised with `max_steps` 120:* also evaluate `checkpoint-50` on GeoQA+, so the learning curve has points at steps 0, 50, 100 and 120 (100 and 120 alone are too close). Evaluation order puts the primary endpoint first: final + checkpoints on GeoQA+, then the three transfer benchmarks.
 - *SFT baseline with the E4.2 harness (2026-11-29, tag `sft`):* GeoQA+ test **71.5%** (286/400, CI 66.9–75.7; tags ok 100%, no answer 1.8%) · MathVista 61.2% (1000) · MMMU 50.7% (300) · MathVision 20.3% (300). MathVision is 5.4 pts below the E4.1 batch-1 result on the same 300 items (25.7%), more than batch drift usually explains; a paired batch-1 vs batched comparison is pending. This does not affect E4.2 validity (SFT and GRPO use the same harness), only interpretation.
 
