@@ -210,24 +210,34 @@ paired over items: 95% bootstrap CI and exact McNemar test (`compare_runs.py`).
 
 These numbers are the baseline for all E4.2+ RL claims.
 
-## Results — E4.2 (SFT vs SFT + GRPO, pilot, 1 seed)
+## Results — E4.2 (Instruct → SFT → SFT + GRPO, pilot, 1 seed)
 
 GRPO (Dr. GRPO loss, no KL, 8 completions per prompt) on 480 held-out GeoQA+ prompts, 120 steps
-(197.5 min on one L4), starting from the E4.1 adapter. Both models evaluated with `E4_2_eval.py`:
-same items, prompt, batched greedy decoding and batch composition. Decision rule fixed before
+(197.5 min on one L4), starting from the E4.1 adapter. All three models (the Instruct model without adapter, SFT,
+SFT + GRPO) evaluated with `E4_2_eval.py`: same items, prompt, batched greedy decoding and batch
+composition. Decision rule fixed before
 training (`docs/E4_2_PLAN.md`); full write-up in [`docs/E4_2_GRPO.md`](docs/E4_2_GRPO.md).
 
-| Benchmark (n) | Role | SFT | SFT + GRPO | Δ [95% CI] | McNemar p |
-|---|---|---:|---:|---|---:|
-| GeoQA+ held-out test (400) | primary | 71.5% | 76.8% | **+5.2** [+0.3, +10.3]¹ | 0.046 |
-| MathVista testmini (1000) | guardrail | 61.2% | 63.3% | +2.1 [−0.4, +4.5] | — |
-| MMMU validation (300) | guardrail | 50.7% | 50.7% | 0.0 [−5.0, +5.3] | — |
-| MathVision test (300) | secondary | 20.3% | 22.7% | +2.3 [−3.0, +7.7] | — |
+| Benchmark (n) | Role | Instruct¹ | SFT | SFT + GRPO | Δ GRPO − SFT [95% CI] | McNemar p | Δ GRPO − Instruct [95% CI]¹ |
+|---|---|---:|---:|---:|---|---:|---|
+| GeoQA+ held-out test (400) | primary | 69.5%² | 71.5% | 76.8% | **+5.2** [+0.3, +10.3]³ | 0.046 | +7.2 [+2.5, +12.2], p = 0.002 |
+| MathVista testmini (1000) | guardrail | 61.4% | 61.2% | 63.3% | +2.1 [−0.4, +4.5] | — | +1.9 [−0.9, +4.7] |
+| MMMU validation (300) | guardrail | 51.0% | 50.7% | 50.7% | 0.0 [−5.0, +5.3] | — | −0.3 [−5.7, +5.0] |
+| MathVision test (300) | secondary | 23.7% | 20.3% | 22.7% | +2.3 [−3.0, +7.7] | — | −1.0 [−6.7, +4.7] |
 
-¹ Bootstrap over the 225 diagrams the 400 test items are drawn on.
+¹ Qwen2.5-VL-7B-Instruct without adapter, same harness, items and batches; context, not part of the
+pre-registered comparison. These values differ from the E4.1 table above (one item at a time vs
+batched decoding); compare within one table only.
+² Lenient scorer (also reads free-text answers), because the Instruct model writes no CONCLUSION
+block; SFT and GRPO score identically under the strict and lenient rules. 3.2% of the Instruct
+model's answers could not be read.
+³ Bootstrap over the 225 diagrams the 400 test items are drawn on.
 
 - **Verdict (pre-registered rule): RL helps (pilot)** — Δ ≥ +3 pts, CI lower bound > 0, p < 0.05 —
   with a thin margin; no transfer cost on MathVista or MMMU.
+- **The RL stage, not SFT, moved in-domain accuracy:** on GeoQA+ SFT adds +2.0 pts over Instruct
+  (not significant), GRPO another +5.2; SFT + GRPO beats the original Instruct model by +7.2 pts
+  (p = 0.002), with no significant change on MathVista, MMMU or MathVision.
 - **Learning curve** (GeoQA+ test): 71.5% (SFT) → 73.0% (step 50) → 74.5% (step 100) → 76.8% (step 120).
 - **Format vs reasoning.** 5 of GRPO's 61 GeoQA+ fixes are answers SFT stated unreadably. On answers
   both models stated readably the gain is +4.0 pts [−1.0, +9.0] (p = 0.125): mostly reasoning, but
@@ -245,3 +255,4 @@ training (`docs/E4_2_PLAN.md`); full write-up in [`docs/E4_2_GRPO.md`](docs/E4_2
 | 2026-11-29 | E4.2 Tasks 0–4 | Splits (2,464 RL / 400 test, diagram-disjoint), labels audited (0/49 wrong), batched eval accepted (bf16 batch drift diagnosed), SFT baseline 71.5% on GeoQA+ | Harness fixed for all E4.2 models |
 | 2026-11-30 | E4.2 GRPO pilot (seed 42) | GeoQA+ +5.2 pts [+0.3, +10.3], p = 0.046 → "RL helps (pilot)"; no transfer cost; readable-only gain +4.0 [−1.0, +9.0] | RL is worth pursuing on this setup; the reasoning gain needs replication (seeds 43/44) before it is a finding |
 | 2026-11-30 | E4.2 replication | Seeds 43/44 not run (time constraint) | E4.2 stays "pilot (1 seed)"; claims limited to pilot evidence |
+| 2026-11-30 | E4.2 Instruct comparison (same harness) | GeoQA+ (lenient scorer): Instruct 69.5% → SFT 71.5% (+2.0, n.s.) → GRPO 76.8% (+7.2 vs Instruct, p = 0.002); general benchmarks unchanged | The in-domain gain comes from the RL stage, not SFT; E4.3 (RL directly from Instruct) tests whether SFT is needed at all |

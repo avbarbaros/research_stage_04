@@ -8,14 +8,17 @@ Stage 4 (RL post-training), experiment E4.2 · Qwen2.5-VL-7B-Instruct + E4.1 LoR
 
 **Answer for this pilot: yes, by the pre-registered rule — with a thin margin, and the reasoning part of the gain is not yet confirmed on its own.** The decision rule was fixed before training (`docs/E4_2_PLAN.md`), and all three conditions for "RL helps" are met:
 
-| Benchmark (n) | Role | SFT | SFT + GRPO | Δ, 95% CI | McNemar p |
-| --- | --- | ---: | ---: | --- | ---: |
-| GeoQA+ held-out test (400) | **Primary** | 71.5% | **76.8%** | **+5.2** [+0.3, +10.3] | **0.046** |
-| MathVista testmini (1000) | Guardrail | 61.2% | 63.3% | +2.1 [−0.4, +4.5] | (not tested) |
-| MMMU validation (300) | Guardrail | 50.7% | 50.7% | 0.0 [−5.0, +5.3] | (not tested) |
-| MathVision test (300) | Secondary | 20.3% | 22.7% | +2.3 [−3.0, +7.7] | (not tested) |
+| Benchmark (n) | Role | Instruct (before SFT)¹ | SFT | SFT + GRPO | Δ GRPO − SFT, 95% CI | McNemar p |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| GeoQA+ held-out test (400) | **Primary** | 69.5%² | 71.5% | **76.8%** | **+5.2** [+0.3, +10.3] | **0.046** |
+| MathVista testmini (1000) | Guardrail | 61.4% | 61.2% | 63.3% | +2.1 [−0.4, +4.5] | (not tested) |
+| MMMU validation (300) | Guardrail | 51.0% | 50.7% | 50.7% | 0.0 [−5.0, +5.3] | (not tested) |
+| MathVision test (300) | Secondary | 23.7% | 20.3% | 22.7% | +2.3 [−3.0, +7.7] | (not tested) |
 
-- **In-domain gain.** On 400 unseen geometry problems (none of their diagrams seen in SFT or RL training), GRPO answered 61 items correctly that SFT got wrong and lost 40 that SFT got right: a net +5.2 points, about one in five SFT errors removed. The CI resamples whole diagrams, because the 400 items sit on 225 diagrams.
+¹ Qwen2.5-VL-7B-Instruct without any adapter, evaluated with the same harness, items and batches as SFT and GRPO. Not part of the pre-registered comparison; paired Instruct comparisons are in §3.
+² The Instruct model writes no CONCLUSION block, so GeoQA+ is scored for it with a lenient rule that also reads free-text answers (§2, Step 2). SFT and GRPO score identically under both rules (71.5% and 76.8%).
+
+- **In-domain gain.** On 400 unseen geometry problems (none of their diagrams seen in SFT or RL training), GRPO answered 61 items correctly that SFT got wrong and lost 40 that SFT got right: a net +5.2 points, about one in five SFT errors removed. The CI resamples whole diagrams, because the 400 items sit on 225 diagrams. Against the original Instruct model, scored with the same lenient rule for all three models, SFT alone gains +2.0 points (not significant) and SFT + GRPO +7.2 points [+2.5, +12.2], p = 0.002.
 - **No transfer cost.** On MathVista and MMMU accuracy did not fall; MathVista even trends upward. A MathVista drop larger than 0.4 points and an MMMU drop larger than 5.0 points are ruled out. An exploratory breakdown shows about half of that MathVista trend is answer *readability*, not reasoning: GRPO more often gives an answer the scorer can read. Without those items the MathVista change is +1.1 points (§3).
 - **Steady learning curve.** GeoQA+ test accuracy rose monotonically: 71.5% (SFT) → 73.0% (step 50) → 74.5% (step 100) → 76.8% (step 120), with no sign of a plateau.
 - **Shorter answers.** GRPO answers are 7–15% shorter on every benchmark while the four-part format stayed intact (≥ 99% of answers well-formed).
@@ -53,6 +56,7 @@ No item and no diagram is shared between SFT, RL training and test.
 
 - **Accuracy reward (weight 1.0):** 1 if the answer in the last `<CONCLUSION>` block names the correct option. No CONCLUSION block, hedged answers ("A or B"), and answers whose letter contradicts their own stated value all score 0. The test-set scorer uses the identical rule.
 - **Format reward (weight 0.1):** 1 if the four tags each appear once, in order, with a non-empty CONCLUSION.
+- **Lenient scorer, for the Instruct comparison only:** the Instruct model never writes a CONCLUSION block, so the strict rule would score it ≈ 0% for format, not geometry. The lenient rule applies the strict rule whenever a CONCLUSION block exists (so SFT and GRPO score identically under both rules) and otherwise reads the final answer from free text: an explicit letter ("the correct answer is (C)", `\boxed{C}`, `**Answer: C**`), a boxed value, or the value on the last line, mapped to its option. 13 unit tests cover it; only 3.2% of the Instruct model's GeoQA+ answers could not be read.
 - 50 unit tests cover answer forms, units, LaTeX, number formats, hedging and tag errors.
 - **Independent label audit.** 50 random test items were judged by hand against their diagrams (pass rule fixed beforehand: at most 2 wrong). Result: **0 wrong of 49 decidable items** (1 unclear); label error rate 0%, 95% CI 0–7.3%.
 
@@ -122,6 +126,37 @@ Training took 197.5 minutes (median 95 s per step, peak GPU 19.5 GB). The final 
 | MathVision | 300 | 20.3 [16.2, 25.2] | 22.7 [18.3, 27.7] | +2.3 | [−3.0, +7.7] | items | 30 | 37 | (0.464) |
 
 The item-level bootstrap for GeoQA+ gives [+0.5, +10.0], almost the same as the diagram-level interval.
+
+### Instruct → SFT → GRPO (context, not pre-registered)
+
+The Instruct model (no adapter) was evaluated with the same E4.2 harness: same items, prompt, batched decoding and batch composition. GeoQA+ uses the lenient scorer for all three models; the other benchmarks use their standard scorers. Paired Δ with bootstrap 95% CIs (GeoQA+ over diagrams) and exact McNemar p.
+
+| Benchmark | n | Instruct | SFT | SFT + GRPO | Δ SFT − Instruct [95% CI] | p | Δ GRPO − Instruct [95% CI] | p |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: |
+| GeoQA+ test | 400 | 69.5 | 71.5 | 76.8 | +2.0 [−3.2, +7.2] | 0.493 | **+7.2 [+2.5, +12.2]** | **0.002** |
+| MathVista testmini | 1000 | 61.4 | 61.2 | 63.3 | −0.2 [−3.2, +2.7] | 0.946 | +1.9 [−0.9, +4.7] | 0.206 |
+| MMMU validation | 300 | 51.0 | 50.7 | 50.7 | −0.3 [−6.7, +6.0] | 1.000 | −0.3 [−5.7, +5.0] | 1.000 |
+| MathVision test | 300 | 23.7 | 20.3 | 22.7 | −3.3 [−8.7, +2.3] | 0.289 | −1.0 [−6.7, +4.7] | 0.815 |
+
+| Answers the scorer could not read | Instruct | SFT | SFT + GRPO |
+| --- | ---: | ---: | ---: |
+| GeoQA+ test | 3.2% | 1.8% | 0.0% |
+| MathVista | 5.7% | 4.8% | 3.3% |
+| MMMU | 6.0% | 3.3% | 2.3% |
+| MathVision | 9.3% | 2.7% | 1.7% |
+
+| Mean answer length (tokens) / share hitting the 1,024-token limit | Instruct | SFT | SFT + GRPO |
+| --- | --- | --- | --- |
+| GeoQA+ test | 481 / 1.8% | 355 / 0.0% | 307 / 0.0% |
+| MathVista | 187 / 0.7% | 259 / 0.2% | 240 / 0.1% |
+| MMMU | 357 / 3.7% | 336 / 1.0% | 290 / 0.0% |
+| MathVision | 519 / 9.0% | 389 / 0.7% | 329 / 1.0% |
+
+- **SFT did not improve geometry either.** Instruct → SFT is +2.0 points on GeoQA+ (not significant) and within noise on the three general benchmarks, matching E4.1: SFT changed the format, not accuracy.
+- **The full pipeline beats the original model in-domain.** SFT + GRPO is +7.2 points above the Instruct model on GeoQA+ (p = 0.002), with no change on MathVista, MMMU or MathVision. Readability can explain at most 13 items of this (the Instruct model's 3.2% unreadable answers), so at least about +4 points remain.
+- **Most of the in-domain gain comes from the RL stage:** +2.0 from SFT, +5.2 from GRPO on top.
+- **The Instruct model writes much longer answers on the geometry-heavy benchmarks** and runs into the 1,024-token limit more often (9.0% on MathVision), where a truncated answer counts as wrong; this slightly favours the shorter-answering models on MathVision.
+- **Evaluation consistency:** these Instruct scores differ from E4.1's one-item-at-a-time results (e.g. MathVision 23.7 vs 26.7) for the batch-size reason explained in Step 3; within one evaluation, every comparison above is paired on identical batches.
 
 ![Δ per benchmark](figures/e4_2/fig_delta_forest.png)
 
@@ -224,7 +259,7 @@ The full lists are in `outputs/e4_2/report/flips.md`.
 
 ## 4. Interpretation
 
-1. **A small RL budget moved in-domain accuracy.** On top of the SFT checkpoint, 480 RL prompts with a binary correctness reward improved held-out geometry accuracy by about 5 points. This is not a direct "SFT vs RL" comparison: E4.1 measured SFT on MathVista, MMMU and MathVision (no change there), while the GeoQA+ test cannot score the Instruct model, whose answers lack the CONCLUSION block the strict scorer requires. On MathVista, where both comparisons exist, neither SFT (0.0) nor GRPO (+2.1, CI includes 0) produced a significant change. How much of the GeoQA+ gain needs the SFT start is the question of E4.3.
+1. **The RL stage, not SFT, moved in-domain accuracy.** With all three models scored the same way on GeoQA+, SFT on 50k LLaVA-CoT examples added +2.0 points over the Instruct model (not significant), and 480 RL prompts with a binary correctness reward then added +5.2 points (+7.2 over Instruct, p = 0.002). On the three general benchmarks neither stage produced a significant change. Whether RL needs the SFT start at all — RL directly from the Instruct model — is the question of E4.3.
 2. **The gain does not come at a cost elsewhere.** MathVista and MMMU are unchanged within their CIs; MathVista trends upward (+2.1). The exploratory breakdown shows about half of this trend is answer readability (GRPO more often states an answer the scorer can read), and the significant-looking VQA gain is mostly that. On readable answers alone MathVista changes by +1.1 points. The result is "no transfer cost", not "positive transfer".
 3. **Shorter answers, not longer.** Unlike reports of RL lengthening reasoning ("aha moments"), answers became shorter here. With Dr. GRPO the loss has no built-in length preference, so the shortening is what the reward favoured: more concise traces that more often end in the right answer.
 4. **Format vs reasoning.** GRPO's gains have two parts. One is readability: GRPO leaves fewer answers unreadable on every benchmark, and this explains 5 of the 61 GeoQA+ fixes and about half of the MathVista and MathVision trends. The other is reasoning on readable answers: +4.0 points on GeoQA+ (about three quarters of the gain), but with CI [−1.0, +9.0] this part alone is not confirmed by one seed. The pre-registered verdict is unaffected, since unreadable answers are wrong by design, but it should be presented as "RL improved in-domain accuracy, mostly through answers that are right rather than merely readable — pending replication".
@@ -258,7 +293,7 @@ All were decided and recorded before any GRPO result existed.
 1. **Seeds 43 and 44** of the same run, same splits and harness, to turn the pilot into the roadmap's E4.2 gate and measure run-to-run spread. *Deferred (2026-11-30): not run because of time; all E4.2 claims are therefore pilot evidence from one seed.*
 2. **Judge the seed replications on both Δs:** the pre-registered full Δ, and the readable-only Δ as the measure of the reasoning gain (+4.0 here, CI [−1.0, +9.0]). Pooling three seeds should narrow that interval enough to confirm or rule out a reasoning gain of this size.
 3. **Inspect MathVista VQA scoring:** 17–24% of VQA answers are unreadable for both models, far above other tasks. Check whether the scorer misses valid free-form answers.
-4. **E4.3: GRPO from the Instruct model directly.** Since SFT gave no accuracy gain, this tests whether SFT before RL is worth doing at all.
+4. **E4.3: GRPO from the Instruct model directly.** SFT gave no significant gain over Instruct, even on GeoQA+ (+2.0); this tests whether SFT before RL is worth doing at all. The lenient scorer makes the Instruct starting point measurable on the same test set.
 5. **Longer training or a higher learning rate** (2 × 10⁻⁵): the learning curve had not flattened at step 120.
 6. **E4.5:** use the length shift observed here as a starting point for the accuracy-versus-reasoning-length audit.
 
