@@ -148,6 +148,14 @@ def accuracy_reward(completions: List[Any], gt: List[str], choices: List[List[st
             for c, g, ch in zip(completions, gt, choices)]
 
 
+def accuracy_reward_lenient(completions: List[Any], gt: List[str], choices: List[List[str]],
+                            **kwargs) -> List[float]:
+    """1.0 if the completion names the correct option, read leniently (E4.3 RL-only:
+    the strict rule when a CONCLUSION block exists, else the free-text final answer)."""
+    return [float(is_correct_lenient(_completion_text(c), g, ch))
+            for c, g, ch in zip(completions, gt, choices)]
+
+
 def format_reward(completions: List[Any], **kwargs) -> List[float]:
     """1.0 if the completion follows the four-tag LLaVA-CoT format, else 0.0."""
     return [float(format_ok(_completion_text(c))) for c in completions]

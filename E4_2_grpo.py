@@ -39,7 +39,8 @@ from typing import Any, Dict, List
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from common.config import base_argparser, load_config, save_resolved_config, set_seed
-from common.rewards import accuracy_reward, format_reward, predicted_letter
+from common.rewards import (accuracy_reward, accuracy_reward_lenient, format_reward, predicted_letter,
+                            predicted_letter_lenient)
 
 NON_TRL_KEYS = {"sft_adapter", "train_file", "test_file", "image_dir"}
 NULL_OK_IF_ABSENT = {"max_prompt_length"}       # see E4_2_preflight.py
@@ -82,16 +83,27 @@ def adapter_param_count(adapter: Path) -> int:
     return n
 
 
-def load_policy(cfg: Dict, adapter: Path):
-    """Base model exactly as in E4.1 (dtype, attention, pixel limits) + trainable adapter."""
+def load_policy(cfg: Dict, adapter: Path, init: str = "sft"):
+    """
+    Base model exactly as in E4.1 (dtype, attention, pixel limits) plus
+      init="sft"      : the E4.1 adapter, trainable (E4.2 cold start)
+      init="instruct" : a fresh LoRA with the E4.1 configuration (E4.3 RL-only);
+                        LoRA B starts at 0, so step 0 is the Instruct model exactly
+    """
     import E4_1_sft_baseline as e41
-    from peft import PeftModel
+    from peft import LoraConfig, PeftModel, TaskType, get_peft_model
     model, processor = e41.load_base_model(cfg)
-    model = PeftModel.from_pretrained(model, str(adapter), is_trainable=True)
+    if init == "instruct":
+        lc = cfg["lora"]
+        model = get_peft_model(model, LoraConfig(
+            r=lc["r"], lora_alpha=lc["lora_alpha"], lora_dropout=lc.get("lora_dropout", 0.0),
+            target_modules=lc["target_modules"], bias=lc.get("bias", "none"), task_type=TaskType.CAUSAL_LM))
+    else:
+        model = PeftModel.from_pretrained(model, str(adapter), is_trainable=True)
     return model, processor
 
 
-def starting_policy_check(model, processor, cfg: Dict, ref_tag: str) -> Dict:
+def starting_policy_check(model, processor, cfg: Dict, ref_tag: str, lenient: bool = False) -> Dict:
     """
     Greedy-generate the GeoQA+ test items of the Task 4 reference run with the
     same batching (same items in the same order and batch size) and compare.
@@ -117,8 +129,9 @@ def starting_policy_check(model, processor, cfg: Dict, ref_tag: str) -> Dict:
                      max_new_tokens=cfg["generation"]["max_new_tokens"],
                      max_pixels=cfg["model"].get("max_pixels"), desc="start-check")
     now = {json.loads(l)["id"]: json.loads(l) for l in open(out) if l.strip()}
-    same_ans = sum(predicted_letter(now[i]["response"], ref[i]["metadata"]["choices"]) ==
-                   predicted_letter(ref[i]["response"], ref[i]["metadata"]["choices"]) for i in now)
+    letter = predicted_letter_lenient if lenient else predicted_letter   # Instruct answers have no CONCLUSION
+    same_ans = sum(letter(now[i]["response"], ref[i]["metadata"]["choices"]) ==
+                   letter(ref[i]["response"], ref[i]["metadata"]["choices"]) for i in now)
     same_txt = sum(now[i]["response"] == ref[i]["response"] for i in now)
     model.train()
     return {"ok": same_ans == len(now) and len(now) > 0, "n": len(now), "identical_answers": same_ans,
@@ -127,19 +140,26 @@ def starting_policy_check(model, processor, cfg: Dict, ref_tag: str) -> Dict:
 
 # ── Rewards with provenance ───────────────────────────────────────────────────
 
-def accuracy_reward_logged(completions, gt, choices, id=None, log_extra=None, **kw):
-    """common.rewards.accuracy_reward, plus the item id recorded with each
-    completion (TRL's log_extra hook) so saved samples can be traced to their
-    image. Logging can never change or break the reward."""
-    if log_extra is not None and id is not None:
-        try:
-            log_extra("id", list(id))
-        except Exception:
-            pass
-    return accuracy_reward(completions, gt, choices, **kw)
+def make_accuracy_reward(lenient: bool = False):
+    """common.rewards.accuracy_reward (strict) or accuracy_reward_lenient (E4.3
+    RL-only), plus the item id recorded with each completion (TRL's log_extra
+    hook) so saved samples can be traced to their image. Logging can never
+    change or break the reward."""
+    base = accuracy_reward_lenient if lenient else accuracy_reward
+
+    def accuracy_reward_logged(completions, gt, choices, id=None, log_extra=None, **kw):
+        if log_extra is not None and id is not None:
+            try:
+                log_extra("id", list(id))
+            except Exception:
+                pass
+        return base(completions, gt, choices, **kw)
+
+    accuracy_reward_logged.__name__ = "accuracy_reward"     # keep TRL's metric names
+    return accuracy_reward_logged
 
 
-accuracy_reward_logged.__name__ = "accuracy_reward"     # keep TRL's metric names
+accuracy_reward_logged = make_accuracy_reward(lenient=False)
 
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -226,6 +246,11 @@ def main() -> None:
     p.add_argument("--start-check-tag", default="sft_smoke",
                    help="Task 4 eval tag whose GeoQA+ outputs the step-0 policy must reproduce")
     p.add_argument("--skip-start-check", action="store_true")
+    p.add_argument("--init", choices=["sft", "instruct"], default="sft",
+                   help="starting policy: E4.1 adapter (E4.2) or a fresh LoRA on the Instruct model (E4.3)")
+    p.add_argument("--reward", choices=["strict", "lenient"], default="strict",
+                   help="accuracy reward: answer in CONCLUSION (E4.2) or also free-text answers (E4.3)")
+    p.add_argument("--name", default=None, help="run-name prefix (default: e4_2_grpo / e4_3_rlonly)")
     args = p.parse_args()
     cfg = load_config(args.config, overrides=args.set or [])
 
@@ -236,14 +261,16 @@ def main() -> None:
     seed = int(g.get("seed", cfg["seed"]))
     set_seed(seed)
     adapter = Path(str(g["sft_adapter"])).expanduser()
-    name = f"e4_2_grpo{'_smoke' if args.smoke else ''}_s{seed}"
+    prefix = args.name or ("e4_3_rlonly" if args.init == "instruct" else "e4_2_grpo")
+    name = f"{prefix}{'_smoke' if args.smoke else ''}_s{seed}"
     run_dir = Path(args.run_dir) if args.run_dir else \
-        Path(cfg["output_root"]) / "e4_2" / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
+        Path(cfg["output_root"]) / ("e4_3" if args.init == "instruct" else "e4_2") / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg["_run_dir"] = str(run_dir)
     ckpt_dir = run_dir / "checkpoints"
     resuming = any(ckpt_dir.glob("checkpoint-*"))
-    print(f"[grpo] run dir {run_dir}{' (resuming)' if resuming else ''} · adapter {adapter}")
+    print(f"[grpo] run dir {run_dir}{' (resuming)' if resuming else ''} · init {args.init} · "
+          f"reward {args.reward} · " + (f"adapter {adapter}" if args.init == "sft" else "fresh LoRA"))
 
     # ── GRPOConfig from config.yaml (validated against the installed TRL) ──
     fields = {f.name for f in dataclasses.fields(GRPOConfig)}
@@ -268,7 +295,8 @@ def main() -> None:
     if not args.no_wandb:
         os.environ.setdefault("WANDB_PROJECT", cfg.get("wandb", {}).get("project", "research_stage_04"))
     gcfg = GRPOConfig(**trl_kwargs)
-    save_resolved_config({**cfg, "_trl": {k: str(v) for k, v in trl_kwargs.items()}}, run_dir,
+    save_resolved_config({**cfg, "_trl": {k: str(v) for k, v in trl_kwargs.items()},
+                          "_init": args.init, "_reward": args.reward}, run_dir,
                          f"config_resolved_{time.strftime('%Y%m%d_%H%M%S')}.yaml")
     print(f"[grpo] {gcfg.per_device_train_batch_size} × {gcfg.gradient_accumulation_steps} = "
           f"{gcfg.per_device_train_batch_size * gcfg.gradient_accumulation_steps} completions "
@@ -277,16 +305,19 @@ def main() -> None:
           f"scale_rewards {gcfg.scale_rewards} · max_steps {gcfg.max_steps}")
 
     # ── Policy ──
-    model, processor = load_policy(cfg, adapter)
+    model, processor = load_policy(cfg, adapter, init=args.init)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     n_adapter = adapter_param_count(adapter)
-    print(f"[grpo] trainable parameters {n_train:,} · adapter file {n_adapter:,}")
+    print(f"[grpo] trainable parameters {n_train:,} · E4.1 adapter file {n_adapter:,}")
     if n_train != n_adapter:
-        sys.exit("✗  trainable parameters ≠ adapter parameters — the policy is not the E4.1 adapter")
+        sys.exit("✗  trainable parameters ≠ E4.1 adapter parameters — "
+                 + ("the policy is not the E4.1 adapter" if args.init == "sft"
+                    else "the fresh LoRA does not match the E4.1 LoRA configuration"))
 
-    checks: Dict[str, Any] = {"trainable_params": n_train, "trainable_matches_adapter": True}
+    checks: Dict[str, Any] = {"trainable_params": n_train, "trainable_matches_adapter": True,
+                              "init": args.init, "reward": args.reward}
     if not resuming and not args.skip_start_check:
-        sc = starting_policy_check(model, processor, cfg, args.start_check_tag)
+        sc = starting_policy_check(model, processor, cfg, args.start_check_tag, lenient=args.reward == "lenient")
         checks["start_policy"] = sc
         print(f"[grpo] step-0 policy vs Task 4 '{args.start_check_tag}': "
               f"{sc.get('identical_answers')}/{sc.get('n')} identical answers, "
@@ -303,7 +334,7 @@ def main() -> None:
         id_to_image = {it["id"]: it["image"] for it in map(json.loads, fh)}
     logger_cb = make_callback(run_dir, sample_every=1 if args.smoke else int(gcfg.save_steps),
                               id_to_image=id_to_image)
-    trainer = GRPOTrainer(model=model, reward_funcs=[accuracy_reward_logged, format_reward], args=gcfg,
+    trainer = GRPOTrainer(model=model, reward_funcs=[make_accuracy_reward(args.reward == "lenient"), format_reward], args=gcfg,
                           train_dataset=dataset, processing_class=processor, callbacks=[logger_cb])
     logger_cb.trainer = trainer
     t0 = time.time()
