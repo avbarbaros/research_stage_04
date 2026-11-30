@@ -117,14 +117,24 @@ def process_metrics(rows: Dict[str, dict], correct: Dict[str, int]) -> dict:
 
 # ── MathVista subsets (exploratory) ───────────────────────────────────────────
 
-def mathvista_subsets(r: dict, rows: Dict[str, dict], n_boot: int) -> List[dict]:
+def mathvista_subsets(r: dict, rows: Dict[str, dict], n_boot: int,
+                      grpo_rows: Optional[Dict[str, dict]] = None) -> List[dict]:
     """
     Paired SFT→GRPO comparison on MathVista subsets defined by MathVista's own
     metadata: items sourced from GeoQA+ (the RL training domain, also part of
     LLaVA-CoT), the rest, and each task. Exploratory, decided after the main
     result: CIs are descriptive (no multiplicity correction), subsets are small.
+
+    With grpo_rows, each subset also gets, per model, the share of answers the
+    scorer could not read and the mean answer length, plus how many flips are
+    explained by answer extraction alone: wrong→right items where SFT's answer
+    was unreadable, right→wrong items where GRPO's was. A gain made mostly of
+    the former is easier scoring, not better reasoning.
     """
+    from E4_2_eval import _answer_found
     meta = {i: rows[i].get("metadata") or {} for i in r["ids"]}
+    found_s = {i: _answer_found("mathvista", rows[i]) for i in r["ids"]}
+    found_g = {i: _answer_found("mathvista", grpo_rows[i]) for i in r["ids"]} if grpo_rows else None
     is_geoqa = lambda i: "geoqa" in str(meta[i].get("source", "")).lower()
     groups = [("GeoQA+-sourced", is_geoqa), ("not GeoQA+-sourced", lambda i: not is_geoqa(i))]
     for t in sorted({str(m.get("task") or "unknown") for m in meta.values()}):
@@ -137,10 +147,23 @@ def mathvista_subsets(r: dict, rows: Dict[str, dict], n_boot: int) -> List[dict]
         a, b = [r["a"][k] for k in idx], [r["b"][k] for k in idx]
         bt = paired_bootstrap(a, b, n=n_boot, seed=0)
         rw, wr = discordant(a, b)
-        out.append({"subset": name, "n": len(idx), "acc_sft": sum(a) / len(a), "acc_grpo": sum(b) / len(b),
-                    "delta": bt["delta"], "ci_lo": bt["ci_lo"], "ci_hi": bt["ci_hi"],
-                    "right_to_wrong": rw, "wrong_to_right": wr, "mcnemar_p": mcnemar_exact(rw, wr),
-                    "net_items": wr - rw})
+        row = {"subset": name, "n": len(idx), "acc_sft": sum(a) / len(a), "acc_grpo": sum(b) / len(b),
+               "delta": bt["delta"], "ci_lo": bt["ci_lo"], "ci_hi": bt["ci_hi"],
+               "right_to_wrong": rw, "wrong_to_right": wr, "mcnemar_p": mcnemar_exact(rw, wr),
+               "net_items": wr - rw}
+        if found_g is not None:
+            ids = [r["ids"][k] for k in idx]
+            row.update({
+                "no_answer_sft": sum(not found_s[i] for i in ids) / len(ids),
+                "no_answer_grpo": sum(not found_g[i] for i in ids) / len(ids),
+                "mean_tokens_sft": sum(rows[i].get("n_new_tokens", 0) for i in ids) / len(ids),
+                "mean_tokens_grpo": sum(grpo_rows[i].get("n_new_tokens", 0) for i in ids) / len(ids),
+                "fixed_via_extraction": sum(1 for k, i in zip(idx, ids)
+                                            if r["b"][k] and not r["a"][k] and not found_s[i]),
+                "broken_via_extraction": sum(1 for k, i in zip(idx, ids)
+                                             if r["a"][k] and not r["b"][k] and not found_g[i]),
+            })
+        out.append(row)
     return out
 
 
@@ -155,6 +178,20 @@ def write_mathvista_subsets(out: Path, subsets: List[dict], total_net: int) -> N
         lines.append(f"| {x['subset']} | {x['n']} | {100 * x['acc_sft']:.1f} | {100 * x['acc_grpo']:.1f} | "
                      f"{pct(x['delta'])} | [{pct(x['ci_lo'])}, {pct(x['ci_hi'])}] | {x['right_to_wrong']} | "
                      f"{x['wrong_to_right']} | {x['net_items']:+d} | {x['mcnemar_p']:.3f} |\n")
+    if subsets and "no_answer_sft" in subsets[0]:
+        lines += ["\n## Answer extraction and length\n",
+                  "\n*No answer* = the scorer could not read any answer from the response (counted as wrong). "
+                  "*Fixed via extraction* = wrong→right items where SFT's answer was unreadable; *broken via "
+                  "extraction* = right→wrong items where GRPO's was. If most of a subset's wrong→right flips are "
+                  "fixed via extraction, its gain reflects easier scoring rather than better reasoning.\n\n",
+                  "| subset | n | no answer SFT | no answer GRPO | mean tokens SFT | mean tokens GRPO | "
+                  "wrong→right | fixed via extraction | right→wrong | broken via extraction |\n",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"]
+        for x in subsets:
+            lines.append(f"| {x['subset']} | {x['n']} | {100 * x['no_answer_sft']:.1f}% | "
+                         f"{100 * x['no_answer_grpo']:.1f}% | {x['mean_tokens_sft']:.0f} | "
+                         f"{x['mean_tokens_grpo']:.0f} | {x['wrong_to_right']} | {x['fixed_via_extraction']} | "
+                         f"{x['right_to_wrong']} | {x['broken_via_extraction']} |\n")
     (out / "mathvista_subsets.md").write_text("".join(lines))
 
 
@@ -330,7 +367,7 @@ def main() -> None:
             continue
         res[b] = compare(b, sft, grpo, args.n_boot)
         if b == "mathvista":
-            res[b]["subsets"] = mathvista_subsets(res[b], sft, args.n_boot)
+            res[b]["subsets"] = mathvista_subsets(res[b], sft, args.n_boot, grpo_rows=grpo)
         for tag, rows, corr in (("sft", sft, res[b]["a"]), ("grpo", grpo, res[b]["b"])):
             m = process_metrics(rows, dict(zip(res[b]["ids"], corr)))
             m["_lens"] = [rows[i].get("n_new_tokens", 0) for i in res[b]["ids"]]
