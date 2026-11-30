@@ -133,6 +133,7 @@ Nine tasks (Task 0 to Task 8), in order. Each ends with an acceptance check. Don
 ### Task 6 — Full run and chained eval
 
 One notebook cell that trains, then evaluates `adapter_final` on all four benchmarks and `checkpoint-100` on GeoQA+ test only. All writes go to Drive.
+- *SFT baseline with the E4.2 harness (2026-11-29, tag `sft`):* GeoQA+ test **71.5%** (286/400, CI 66.9–75.7; tags ok 100%, no answer 1.8%) · MathVista 61.2% (1000) · MMMU 50.7% (300) · MathVision 20.3% (300). MathVision is 5.4 pts below the E4.1 batch-1 result on the same 300 items (25.7%), more than batch drift usually explains; a paired batch-1 vs batched comparison is pending. This does not affect E4.2 validity (SFT and GRPO use the same harness), only interpretation.
 
 ### Task 7 — Statistics and report (`common/stats.py`, `E4_2_report.py`)
 
