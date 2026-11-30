@@ -150,3 +150,42 @@ def test_trl_wrappers_plain_and_conversational():
     assert accuracy_reward(completions=comps, gt=gts, choices=chs, prompts=["p"] * 4) == [1.0, 0.0, 1.0, 0.0]
     assert format_reward(completions=comps, prompts=["p"] * 4) == [1.0, 1.0, 1.0, 0.0]
     assert all(isinstance(x, float) for x in accuracy_reward(comps, gts, chs))
+
+
+# ── lenient scorer (Instruct comparison only) ─────────────────────────────────
+
+from common.rewards import is_correct_lenient, predicted_letter_lenient  # noqa: E402
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Since ∠BAC is inscribed, it is half of 80°.\nTherefore, the correct answer is C.", "C"),
+    ("... so the answer is (C) 40°.", "C"),
+    ("Thus ∠BAC = 40°.\n\n**Answer: C**", "C"),
+    ("Therefore, the correct option is:\n\\[\n\\boxed{C}\n\\]", "C"),
+    ("Therefore, the measure is:\n\\[\n\\boxed{40^\\circ}\n\\]", "C"),
+    ("Hence ∠BAC = 40°.", "C"),                       # value on the last line → option C
+    ("C", "C"),
+    ("First 30°, then 35°, but finally ∠BAC = 45°.", "D"),
+])
+def test_lenient_free_text(text, expected):
+    assert predicted_letter_lenient(text, ANGLES) == expected
+    assert is_correct_lenient(text, expected, ANGLES)
+
+
+@pytest.mark.parametrize("text", [
+    "I cannot determine the angle from the figure.",
+    "The angle could be 50° or 60°.",                  # no option matches the last line
+    "The answer is E.",                                # letter beyond the 4 options
+    "",
+])
+def test_lenient_no_answer(text):
+    assert predicted_letter_lenient(text, ANGLES) is None
+
+
+def test_lenient_equals_strict_when_conclusion_present():
+    for c in ["C", "B. 35°", "A or C", "", "40°", "C. 35°"]:
+        t = trace(c)
+        assert predicted_letter_lenient(t, ANGLES) == predicted_letter(t, ANGLES)
+    # a CONCLUSION that cannot be read is NOT rescued from the reasoning text
+    t = trace("not sure", reasoning="the answer is C")
+    assert predicted_letter_lenient(t, ANGLES) is None

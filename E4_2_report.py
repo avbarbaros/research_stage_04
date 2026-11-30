@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from common.config import base_argparser, load_config
-from common.rewards import extract_conclusion
+from common.rewards import extract_conclusion, is_correct_lenient, predicted_letter_lenient
 from common.stats import detectable_effect, discordant, mcnemar_exact, paired_bootstrap, wilson_ci
 
 BENCHES = ["geoqa_test", "mathvista", "mmmu", "mathvision"]
@@ -168,6 +168,94 @@ def write_extraction_split(out: Path, res: Dict[str, dict]) -> None:
                      f"[{pct(x['readable_ci_lo'])}, {pct(x['readable_ci_hi'])}] | {x['ci_method']} | "
                      f"{x['readable_mcnemar_p']:.3f} |\n")
     (out / "extraction_split.md").write_text("".join(lines))
+
+
+# ── Instruct → SFT → GRPO (context, not pre-registered) ───────────────────────
+
+def instruct_comparison(rows_by_bench: Dict[str, tuple], instruct_dir: Path, n_boot: int) -> Dict[str, dict]:
+    """
+    Instruct model (no adapter) vs SFT and vs GRPO, all three evaluated with the
+    same E4.2 harness (items, prompt, batches). GeoQA+ uses the LENIENT scorer
+    for all three models — the Instruct model writes no CONCLUSION block, so
+    the strict rule would score it ≈ 0 for format, not geometry. The other
+    benchmarks use their standard scorers. Paired Δ with bootstrap CIs (GeoQA+
+    over diagrams) and exact McNemar p; descriptive context for the verdict.
+    """
+    from E4_2_eval import SCORERS, _answer_found
+    out = {}
+    for b in BENCHES:
+        if b not in rows_by_bench:
+            continue
+        inst = load_rows(instruct_dir / f"eval_{b}.jsonl")
+        if not inst:
+            continue
+        sft, grpo = rows_by_bench[b]
+        if set(inst) != set(sft):
+            print(f"[report] ⚠ instruct {b}: item ids differ from SFT — left out of the Instruct comparison")
+            continue
+        ids = sorted(sft)
+        if b == "geoqa_test":
+            score = lambda r: int(is_correct_lenient(r["response"], r["gt_answer"], r["metadata"]["choices"]))
+            found = lambda r: predicted_letter_lenient(r["response"], r["metadata"]["choices"]) is not None
+            clusters = [(sft[i].get("metadata") or {}).get("image", i) for i in ids]
+        else:
+            score = lambda r, b=b: int(bool(SCORERS[b](r)))
+            found = lambda r, b=b: _answer_found(b, r)
+            clusters = None
+        ci_ = [score(inst[i]) for i in ids]
+        row = {"n": len(ids), "scorer": "lenient" if b == "geoqa_test" else "standard",
+               "acc_instruct": sum(ci_) / len(ids), "ci_instruct": wilson_ci(sum(ci_), len(ids)),
+               "no_answer_instruct": sum(not found(inst[i]) for i in ids) / len(ids),
+               "mean_tokens_instruct": sum(inst[i].get("n_new_tokens", 0) for i in ids) / len(ids),
+               "batch_size_mismatch": sum(1 for i in ids if inst[i].get("batch_size") != sft[i].get("batch_size"))}
+        for name, rows in (("sft", sft), ("grpo", grpo)):
+            c = [score(rows[i]) for i in ids]
+            bt = paired_bootstrap(ci_, c, n=n_boot, seed=0, clusters=clusters)
+            rw, wr = discordant(ci_, c)
+            row.update({f"acc_{name}": sum(c) / len(ids), f"ci_{name}": wilson_ci(sum(c), len(ids)),
+                        f"no_answer_{name}": sum(not found(rows[i]) for i in ids) / len(ids),
+                        f"delta_{name}": bt["delta"], f"delta_{name}_ci": [bt["ci_lo"], bt["ci_hi"]],
+                        f"right_to_wrong_{name}": rw, f"wrong_to_right_{name}": wr,
+                        f"mcnemar_p_{name}": mcnemar_exact(rw, wr)})
+        out[b] = row
+    return out
+
+
+def write_instruct_comparison(out: Path, comp: Dict[str, dict], res: Dict[str, dict]) -> None:
+    lines = ["# Instruct → SFT → GRPO (context, not pre-registered)\n",
+             "\nAll three models evaluated with the same E4.2 harness: same items, prompt, batched greedy "
+             "decoding and batch composition. **GeoQA+ uses the lenient scorer for all three models** "
+             "(free-text answers allowed), because the Instruct model writes no CONCLUSION block; the "
+             "pre-registered SFT vs GRPO result (strict scorer) is in verdict.md. Δ are paired with "
+             "bootstrap 95% CIs (GeoQA+ over diagrams) and exact McNemar p.\n\n",
+             "| benchmark | n | scorer | Instruct | SFT | SFT + GRPO | Δ SFT − Instruct [95% CI] | p | "
+             "Δ GRPO − Instruct [95% CI] | p |\n",
+             "|---|---:|---|---:|---:|---:|---|---:|---|---:|\n"]
+    for b in BENCHES:
+        if b not in comp:
+            continue
+        x = comp[b]
+        lines.append(f"| {NAMES[b]} | {x['n']} | {x['scorer']} | {100 * x['acc_instruct']:.1f} | "
+                     f"{100 * x['acc_sft']:.1f} | {100 * x['acc_grpo']:.1f} | "
+                     f"{pct(x['delta_sft'])} [{pct(x['delta_sft_ci'][0])}, {pct(x['delta_sft_ci'][1])}] | "
+                     f"{x['mcnemar_p_sft']:.3f} | "
+                     f"{pct(x['delta_grpo'])} [{pct(x['delta_grpo_ci'][0])}, {pct(x['delta_grpo_ci'][1])}] | "
+                     f"{x['mcnemar_p_grpo']:.3f} |\n")
+    lines += ["\n## Answers the scorer could not read\n\n",
+              "| benchmark | Instruct | SFT | SFT + GRPO | mean tokens Instruct |\n|---|---:|---:|---:|---:|\n"]
+    for b in BENCHES:
+        if b in comp:
+            x = comp[b]
+            lines.append(f"| {NAMES[b]} | {100 * x['no_answer_instruct']:.1f}% | {100 * x['no_answer_sft']:.1f}% | "
+                         f"{100 * x['no_answer_grpo']:.1f}% | {x['mean_tokens_instruct']:.0f} |\n")
+    if "geoqa_test" in comp and "geoqa_test" in res:
+        r = res["geoqa_test"]
+        lines.append(f"\nFor reference, GeoQA+ with the strict (pre-registered) scorer: SFT {100 * r['acc_sft']:.1f}%, "
+                     f"GRPO {100 * r['acc_grpo']:.1f}%; the Instruct model cannot be scored strictly.\n")
+    mism = {b: x["batch_size_mismatch"] for b, x in comp.items() if x["batch_size_mismatch"]}
+    if mism:
+        lines.append(f"\n⚠ Items run with a different batch size for Instruct than for SFT: {mism}.\n")
+    (out / "instruct_comparison.md").write_text("".join(lines))
 
 
 # ── MathVista subsets (exploratory) ───────────────────────────────────────────
@@ -402,6 +490,8 @@ def main() -> None:
                                                     "(default: <output_root>/e4_2/e4_2_grpo_s42)")
     p.add_argument("--n-boot", type=int, default=10_000)
     p.add_argument("--out-dir", default=None)
+    p.add_argument("--instruct-tag", default="instruct",
+                   help="eval tag of the Instruct model (no adapter); compared if present")
     args = p.parse_args()
     cfg = load_config(args.config, overrides=args.set or [])
 
@@ -414,6 +504,7 @@ def main() -> None:
 
     # ── comparisons ──
     res, proc = {}, {"sft": {}, "grpo": {}}
+    rows_by_bench: Dict[str, tuple] = {}
     for b in BENCHES:
         sft = load_rows(eval_dir / args.sft_tag / f"eval_{b}.jsonl")
         grpo = load_rows(eval_dir / args.grpo_tag / f"eval_{b}.jsonl")
@@ -421,6 +512,7 @@ def main() -> None:
             print(f"[report] {b}: missing in {'SFT' if not sft else 'GRPO'} — skipped")
             continue
         res[b] = compare(b, sft, grpo, args.n_boot)
+        rows_by_bench[b] = (sft, grpo)
         res[b]["extraction"] = extraction_split(b, res[b], sft, grpo, args.n_boot)
         if b == "mathvista":
             res[b]["subsets"] = mathvista_subsets(res[b], sft, args.n_boot, grpo_rows=grpo)
@@ -461,8 +553,25 @@ def main() -> None:
         m = res["mathvista"]
         write_mathvista_subsets(out, m["subsets"], m["wrong_to_right"] - m["right_to_wrong"])
     write_extraction_split(out, res)
+    inst_dir = eval_dir / args.instruct_tag
+    comp = instruct_comparison(rows_by_bench, inst_dir, args.n_boot) if inst_dir.is_dir() else {}
+    if comp:
+        write_instruct_comparison(out, comp, res)
     write_verdict(out, res, v, health, curve)
     write_summary(out, res, v, health, curve, proc, cfg, args, eval_dir)
+    if comp:
+        summ = json.loads((out / "summary.json").read_text())
+        summ["instruct_comparison"] = comp
+        (out / "summary.json").write_text(json.dumps(summ, indent=2, default=str))
+        g = comp.get("geoqa_test")
+        line = ("- Context (not pre-registered, see instruct_comparison.md): Instruct model with the same harness"
+                + (f"; GeoQA+ (lenient scorer for all three) Instruct {100 * g['acc_instruct']:.1f}% → SFT "
+                   f"{100 * g['acc_sft']:.1f}% → GRPO {100 * g['acc_grpo']:.1f}%, Δ GRPO − Instruct "
+                   f"{pct(g['delta_grpo'])} pts [{pct(g['delta_grpo_ci'][0])}, {pct(g['delta_grpo_ci'][1])}]" if g else "")
+                + ".\n")
+        vt = (out / "verdict.md").read_text()
+        vt = vt.replace("\n*One seed:", line + "\n*One seed:", 1)
+        (out / "verdict.md").write_text(vt)
     print((out / "verdict.md").read_text())
     print(f"→ report written to {out}")
 

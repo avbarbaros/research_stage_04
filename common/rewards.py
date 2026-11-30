@@ -66,6 +66,49 @@ def is_correct(text: str, gt: str, choices: Sequence[str]) -> bool:
     return predicted_letter(text, choices) == str(gt).strip().upper()
 
 
+def predicted_letter_lenient(text: str, choices: Sequence[str]) -> Optional[str]:
+    """
+    Choice letter for models that may answer in free text (e.g. the Instruct
+    model, which never writes a CONCLUSION block). Used only to compare the
+    Instruct model with SFT / GRPO on GeoQA+; the RL reward and the
+    pre-registered endpoint use the strict `predicted_letter`.
+
+      1. A <CONCLUSION> block exists → exactly the strict rule.
+      2. Otherwise, from the free text, in order:
+         a. an explicit final letter: "the answer is (B)", "\\boxed{B}", "**C**",
+            "(C)", a response that starts/ends with a letter (last match wins);
+         b. a boxed value mapped to its option ("\\boxed{50^\\circ}" → "50°");
+         c. the value or letter on the last non-empty line, mapped to its option
+            ("Therefore, ∠BOC = 50°." → the option reading 50°).
+      No answer → None. Hedges in a CONCLUSION still get None (rule 1).
+    """
+    from common.scoring_logic import _extract_boxed, _extract_choice_letter
+
+    choices = list(choices or [])
+    if extract_conclusion(text) is not None:
+        return predicted_letter(text, choices)
+    text = text or ""
+    letter = _extract_choice_letter(text, None)            # (a) letters only, no option-text guessing
+    if letter is not None:
+        return letter if letter in "ABCDE"[: len(choices)] else None   # letter beyond the options → no answer
+    boxed = _extract_boxed(text)
+    if boxed:
+        letter, _ = label_from_conclusion(boxed, choices)   # (b)
+        if letter:
+            return letter
+    lines = [l.strip().strip("*").strip() for l in text.splitlines()]
+    lines = [l for l in lines if l and l not in ("\\]", "\\[", "$$")]
+    if lines:
+        letter, _ = label_from_conclusion(lines[-1], choices)  # (c)
+        return letter
+    return None
+
+
+def is_correct_lenient(text: str, gt: str, choices: Sequence[str]) -> bool:
+    """True iff `predicted_letter_lenient` gives the ground-truth letter."""
+    return predicted_letter_lenient(text, choices) == str(gt).strip().upper()
+
+
 def format_ok(text: str) -> bool:
     """Four tags, each opened and closed once, in order, with a non-empty CONCLUSION."""
     text = text or ""

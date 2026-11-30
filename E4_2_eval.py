@@ -10,9 +10,10 @@ the prompts only), same scorers.
 Benchmarks
   geoqa_test   400 held-out GeoQA+ items (primary endpoint), scored with
                common/rewards.is_correct — the same rule as the RL reward. It is
-               strict: the answer must be in a <CONCLUSION> block, so this
-               benchmark only compares models trained on the four-tag format
-               (SFT, GRPO), not the Instruct model
+               strict: the answer must be in a <CONCLUSION> block. scores.json
+               also reports accuracy_lenient (common/rewards.is_correct_lenient:
+               free-text answers allowed), used only to compare the Instruct
+               model, which never writes a CONCLUSION block, with SFT and GRPO
   mathvista    MathVista testmini      (common/scoring_logic.score_mathvista)
   mmmu         MMMU validation subset  (score_mmmu)
   mathvision   MathVision test subset  (score_mathvision)
@@ -27,7 +28,7 @@ re-using a tag with a different adapter is refused.
 
 Usage:
     python E4_2_eval.py --adapter <path/to/adapter> --tag sft
-    python E4_2_eval.py --adapter none --tag instruct            # no adapter
+    python E4_2_eval.py --adapter none --tag instruct            # no adapter (GeoQA+: see accuracy_lenient)
     python E4_2_eval.py --adapter <path> --tag sft_smoke --limit 20   # Task 4 acceptance
                                                    # (own tag: never mix limited and full runs)
     python E4_2_eval.py --tag sft --score-only                   # re-score, no GPU
@@ -44,7 +45,7 @@ from pathlib import Path
 from typing import Callable, Dict, List
 
 from common.config import base_argparser, load_config
-from common.rewards import format_ok, is_correct, predicted_letter
+from common.rewards import format_ok, is_correct, is_correct_lenient, predicted_letter, predicted_letter_lenient
 from common.scoring_logic import score_mathvision, score_mathvista, score_mmmu, wilson_ci
 
 BENCHMARKS = ["geoqa_test", "mathvista", "mmmu", "mathvision"]
@@ -118,6 +119,15 @@ def score_bench(bench: str, path: Path) -> Dict:
         "tags_ok_rate": _rate(bool(r.get("tags_ok", format_ok(r["response"]))) for r in rows),
         "no_answer_rate": _rate(not _answer_found(bench, r) for r in rows),
     }
+    if bench == "geoqa_test":
+        # Lenient scorer (free-text answers allowed) — for comparing with the
+        # Instruct model only; "accuracy" above is the strict, pre-registered rule.
+        lc = [is_correct_lenient(r["response"], r["gt_answer"], r["metadata"]["choices"]) for r in rows]
+        kl = sum(lc)
+        out.update({"accuracy_lenient": kl / n if n else float("nan"), "correct_lenient": kl,
+                    "ci_95_lenient": list(wilson_ci(kl, n)),
+                    "no_answer_rate_lenient": _rate(predicted_letter_lenient(r["response"], r["metadata"]["choices"])
+                                                    is None for r in rows)})
     # accuracy by response-length quartile (early look at E4.5)
     lens = sorted(r.get("n_new_tokens", 0) for r in rows)
     if n >= 8:
@@ -154,6 +164,10 @@ def write_scores(out_dir: Path, benches: List[str]) -> Dict:
         print(f"  {b:<11} {s['accuracy']:.3f} ({s['correct']}/{s['n']})  CI [{s['ci_95'][0]:.3f}, {s['ci_95'][1]:.3f}]"
               f" · tokens {s['mean_new_tokens']:.0f} · hit limit {s['hit_limit_rate']:.1%}"
               f" · tags ok {s['tags_ok_rate']:.1%} · no answer {s['no_answer_rate']:.1%}")
+        if "accuracy_lenient" in s:
+            print(f"  {'':<11} lenient (free-text answers allowed, for the Instruct comparison): "
+                  f"{s['accuracy_lenient']:.3f} ({s['correct_lenient']}/{s['n']}) · "
+                  f"no answer {s['no_answer_rate_lenient']:.1%}")
     return scores
 
 
