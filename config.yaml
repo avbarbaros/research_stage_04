@@ -115,7 +115,7 @@ grpo:
   max_steps: 200
   save_steps: 25
   logging_steps: 1
-  log_completions: true
+  log_completions: false              # TRL's W&B table can't hold multimodal prompts (crashed the smoke test); E4_2_grpo saves samples itself
   seed: 42
 
 eval_e4_2:

@@ -26,6 +26,7 @@ import argparse
 import json
 import math
 import random
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -167,12 +168,50 @@ def compare_benchmark(bench: str, rows_a: Dict[str, dict], rows_b: Dict[str, dic
     }
 
 
+def _caption(text: str) -> str:
+    m = re.search(r"<CAPTION>(.*?)(?:</CAPTION>|$)", text or "", re.S)
+    return m.group(1) if m else ""
+
+
+def _jaccard(a: str, b: str) -> float:
+    wa, wb = set(re.findall(r"[a-z0-9]+", a.lower())), set(re.findall(r"[a-z0-9]+", b.lower()))
+    return len(wa & wb) / len(wa | wb) if wa | wb else float("nan")
+
+
+def caption_similarity(rows_a: Dict[str, dict], rows_b: Dict[str, dict], scorer) -> Optional[dict]:
+    """
+    Word-overlap (Jaccard) of the <CAPTION> blocks of the two runs, per item.
+    Same model, same image → captions near-identical even when the reasoning
+    drifts; a different image (e.g. images mis-assigned within a batch) → low
+    overlap. Reported separately for items whose correctness flipped.
+    """
+    shared = [i for i in rows_a if i in rows_b and _caption(rows_a[i]["response"]) and _caption(rows_b[i]["response"])]
+    if not shared:
+        return None
+    sim, flip = {}, {}
+    for i in shared:
+        sim[i] = _jaccard(_caption(rows_a[i]["response"]), _caption(rows_b[i]["response"]))
+        ca = bool(scorer(rows_a[i]["response"], rows_a[i]["gt_answer"], rows_a[i].get("metadata") or {}))
+        cb = bool(scorer(rows_b[i]["response"], rows_b[i]["gt_answer"], rows_b[i].get("metadata") or {}))
+        flip[i] = "a_only" if ca and not cb else "b_only" if cb and not ca else "same"
+    def q(ids):
+        v = sorted(sim[i] for i in ids)
+        return {"n": len(v), "p10": round(v[int(.1 * (len(v) - 1))], 3), "median": round(v[len(v) // 2], 3),
+                "below_0.3": sum(x < 0.3 for x in v)} if v else {"n": 0}
+    groups = {g: [i for i in shared if flip[i] == g] for g in ("same", "a_only", "b_only")}
+    lowest = sorted(shared, key=lambda i: sim[i])[:5]
+    return {"all": q(shared), **{g: q(ids) for g, ids in groups.items()},
+            "lowest": [(i, round(sim[i], 3), flip[i]) for i in lowest]}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Paired comparison of two eval runs")
     p.add_argument("--a", required=True, help="Run dir of model A (e.g. base)")
     p.add_argument("--b", required=True, help="Run dir of model B (e.g. SFT)")
     p.add_argument("--label-a", default="base")
     p.add_argument("--label-b", default="sft")
+    p.add_argument("--captions", action="store_true",
+                   help="also compare the <CAPTION> blocks (same model in both runs: detects image mix-ups)")
     p.add_argument("--out", default=None,
                    help="Where to write the JSON report (default: <b>/comparison_vs_<label-a>.json)")
     args = p.parse_args()
@@ -209,6 +248,17 @@ def main() -> None:
         for c, v in list(r["by_category"].items())[:12]:
             print(f"     {c[:34]:<34} n={v['n']:>4}   {la} {v['acc_a']:.2f}   {lb} {v['acc_b']:.2f}   "
                   f"Δ {v['acc_b'] - v['acc_a']:+.2f}")
+        if args.captions:
+            cs = caption_similarity(load_jsonl(fa), load_jsonl(fb), SCORERS[bench])
+            r["caption_similarity"] = cs
+            if cs:
+                print(f"   CAPTION word overlap (Jaccard) — median / p10 / items below 0.3:")
+                for g, lab in (("all", "all"), ("same", "correctness unchanged"),
+                               ("a_only", f"{la} right, {lb} wrong"), ("b_only", f"{lb} right, {la} wrong")):
+                    v = cs[g]
+                    if v.get("n"):
+                        print(f"     {lab:<28} n={v['n']:>4}   {v['median']:.2f} / {v['p10']:.2f} / {v['below_0.3']}")
+                print(f"     lowest: {cs['lowest']}")
 
     if not report["benchmarks"]:
         sys.exit("No benchmark could be compared.")

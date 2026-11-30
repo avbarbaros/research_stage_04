@@ -125,6 +125,23 @@ def starting_policy_check(model, processor, cfg: Dict, ref_tag: str) -> Dict:
             "identical_text": same_txt, "reference": str(ref_file), "batch_size": bs}
 
 
+# ── Rewards with provenance ───────────────────────────────────────────────────
+
+def accuracy_reward_logged(completions, gt, choices, id=None, log_extra=None, **kw):
+    """common.rewards.accuracy_reward, plus the item id recorded with each
+    completion (TRL's log_extra hook) so saved samples can be traced to their
+    image. Logging can never change or break the reward."""
+    if log_extra is not None and id is not None:
+        try:
+            log_extra("id", list(id))
+        except Exception:
+            pass
+    return accuracy_reward(completions, gt, choices, **kw)
+
+
+accuracy_reward_logged.__name__ = "accuracy_reward"     # keep TRL's metric names
+
+
 # ── Logging ───────────────────────────────────────────────────────────────────
 
 def _text_only(messages: Any) -> str:
@@ -141,7 +158,7 @@ def _text_only(messages: Any) -> str:
     return "\n".join(out)
 
 
-def make_callback(run_dir: Path, sample_every: int):
+def make_callback(run_dir: Path, sample_every: int, id_to_image: Dict[str, str]):
     import torch
     from transformers import TrainerCallback
 
@@ -174,7 +191,10 @@ def make_callback(run_dir: Path, sample_every: int):
                 return
             L = self.trainer._logs
             n = len(L["completion"])
-            rows = [{"step": state.global_step, "prompt": _text_only(L["prompt"][i]),
+            ids = list(L.get("extra", {}).get("id", []))
+            ids = [None] * (n - len(ids)) + ids if len(ids) < n else ids[-n:]
+            rows = [{"step": state.global_step, "id": ids[i], "image": id_to_image.get(ids[i]),
+                     "prompt": _text_only(L["prompt"][i]),
                      "completion": _text_only(L["completion"][i]),
                      "rewards": {k: v[i] for k, v in L["rewards"].items() if i < len(v)},
                      "advantage": L["advantages"][i] if i < len(L["advantages"]) else None}
@@ -279,8 +299,11 @@ def main() -> None:
     # ── Train ──
     dataset = build_dataset(cfg, limit=8 if args.smoke else None)
     print(f"[grpo] RL prompts: {len(dataset)}")
-    logger_cb = make_callback(run_dir, sample_every=1 if args.smoke else int(gcfg.save_steps))
-    trainer = GRPOTrainer(model=model, reward_funcs=[accuracy_reward, format_reward], args=gcfg,
+    with open(Path(str(g["train_file"])).expanduser()) as fh:
+        id_to_image = {it["id"]: it["image"] for it in map(json.loads, fh)}
+    logger_cb = make_callback(run_dir, sample_every=1 if args.smoke else int(gcfg.save_steps),
+                              id_to_image=id_to_image)
+    trainer = GRPOTrainer(model=model, reward_funcs=[accuracy_reward_logged, format_reward], args=gcfg,
                           train_dataset=dataset, processing_class=processor, callbacks=[logger_cb])
     logger_cb.trainer = trainer
     t0 = time.time()
