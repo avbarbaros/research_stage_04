@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""
+E4_2_report.py — Task 7 of E4.2: statistics, figures and the pre-registered verdict.
+
+Reads only the evaluation JSONLs (E4_2_eval.py) and the GRPO training log, so
+one command rebuilds the whole report. Items are joined by id; the report
+stops if the two models were not evaluated on the same items.
+
+Decision rule (docs/E4_2_PLAN.md, fixed before any GRPO result):
+  primary = GeoQA+ held-out test, Δ = acc(GRPO) − acc(SFT), 95% CI from a
+  bootstrap over DIAGRAMS (400 items sit on 225 diagrams), exact McNemar p.
+    RL helps (pilot)                 Δ ≥ +3 pts, CI lower > 0, p < 0.05
+    No measurable effect             CI contains 0
+    RL hurts                         CI upper < 0
+    Helps in-domain, costs transfer  primary helps AND MathVista or MMMU has CI upper < 0
+  A guardrail whose CI contains 0 is reported as "no detectable transfer cost;
+  drops larger than |CI lower| are ruled out". MathVision is secondary (trend only).
+
+Outputs (<output_root>/e4_2/report/):
+  verdict.md, results_table.md/.csv, fig_delta_forest.png, fig_training_curves.png,
+  fig_learning_curve.png, fig_length.png, flips.md, summary.json
+
+Usage:
+    python E4_2_report.py
+    python E4_2_report.py --grpo-tag grpo_s42 --ckpts grpo_s42_ckpt50:50,grpo_s42_ckpt100:100
+    (put --set last)
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import random
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from common.config import base_argparser, load_config
+from common.rewards import extract_conclusion
+from common.stats import detectable_effect, discordant, mcnemar_exact, paired_bootstrap, wilson_ci
+
+BENCHES = ["geoqa_test", "mathvista", "mmmu", "mathvision"]
+NAMES = {"geoqa_test": "GeoQA+ test (primary)", "mathvista": "MathVista testmini",
+         "mmmu": "MMMU validation", "mathvision": "MathVision test"}
+ROLES = {"geoqa_test": "primary", "mathvista": "guardrail", "mmmu": "guardrail", "mathvision": "secondary"}
+HELP_MIN_DELTA = 0.03
+
+
+# ── Loading ───────────────────────────────────────────────────────────────────
+
+def load_rows(path: Path) -> Dict[str, dict]:
+    if not path.is_file():
+        return {}
+    with open(path) as fh:
+        return {str(r["id"]): r for r in map(json.loads, (l for l in fh if l.strip()))}
+
+
+def score_rows(bench: str, rows: Dict[str, dict]) -> Dict[str, int]:
+    from E4_2_eval import SCORERS
+    return {i: int(bool(SCORERS[bench](r))) for i, r in rows.items()}
+
+
+def pct(x: float) -> str:
+    return f"{100 * x:+.1f}" if x == x else "n/a"
+
+
+# ── Per-benchmark comparison ──────────────────────────────────────────────────
+
+def compare(bench: str, sft: Dict[str, dict], grpo: Dict[str, dict], n_boot: int) -> dict:
+    if set(sft) != set(grpo):
+        sys.exit(f"✗  {bench}: item ids differ between models "
+                 f"({len(set(sft) - set(grpo))} only in SFT, {len(set(grpo) - set(sft))} only in GRPO) — "
+                 "evaluate both with the same harness and settings")
+    ids = sorted(sft)
+    sa, sb = score_rows(bench, sft), score_rows(bench, grpo)
+    a, b = [sa[i] for i in ids], [sb[i] for i in ids]
+    n = len(ids)
+    b_cnt, c_cnt = discordant(a, b)
+    item = paired_bootstrap(a, b, n=n_boot, seed=0)
+    res = {
+        "bench": bench, "role": ROLES[bench], "n": n,
+        "acc_sft": sum(a) / n, "acc_grpo": sum(b) / n,
+        "ci_sft": wilson_ci(sum(a), n), "ci_grpo": wilson_ci(sum(b), n),
+        "delta": item["delta"], "boot_item": item,
+        "right_to_wrong": b_cnt, "wrong_to_right": c_cnt,
+        "mcnemar_p": mcnemar_exact(b_cnt, c_cnt),
+        "batch_size_mismatch": sum(1 for i in ids if sft[i].get("batch_size") != grpo[i].get("batch_size")),
+        "ids": ids, "a": a, "b": b,
+    }
+    if bench == "geoqa_test":
+        clusters = [(sft[i].get("metadata") or {}).get("image", i) for i in ids]
+        res["boot_cluster"] = paired_bootstrap(a, b, n=n_boot, seed=0, clusters=clusters)
+    res["ci"] = res.get("boot_cluster", item)
+    res["detectable_effect"] = detectable_effect(res["ci"]["se"])
+    return res
+
+
+def process_metrics(rows: Dict[str, dict], correct: Dict[str, int]) -> dict:
+    ids = sorted(rows)
+    lens = [rows[i].get("n_new_tokens", 0) for i in ids]
+    n = len(ids)
+    out = {"mean_tokens": sum(lens) / n, "hit_limit": sum(bool(rows[i].get("hit_limit")) for i in ids) / n,
+           "tags_ok": sum(bool(rows[i].get("tags_ok")) for i in ids) / n}
+    s = sorted(lens)
+    cuts = [s[int(q * (n - 1))] for q in (0.25, 0.5, 0.75)]
+    qa = [[0, 0] for _ in range(4)]
+    for i, L in zip(ids, lens):
+        q = sum(L > c for c in cuts)
+        qa[q][0] += 1
+        qa[q][1] += correct[i]
+    out["acc_by_length_quartile"] = [x[1] / x[0] if x[0] else None for x in qa]
+    out["length_quartile_cuts"] = cuts
+    return out
+
+
+# ── Verdict ───────────────────────────────────────────────────────────────────
+
+def verdict(res: Dict[str, dict]) -> dict:
+    p = res["geoqa_test"]
+    lo, hi, d = p["ci"]["ci_lo"], p["ci"]["ci_hi"], p["delta"]
+    helps = d >= HELP_MIN_DELTA and lo > 0 and p["mcnemar_p"] < 0.05
+    if helps:
+        primary = "RL helps (pilot)"
+    elif hi < 0:
+        primary = "RL hurts"
+    elif lo <= 0 <= hi:
+        primary = "No measurable effect"
+    else:
+        primary = ("Positive but below the pre-registered threshold (CI excludes 0, but "
+                   f"Δ < +{100 * HELP_MIN_DELTA:.0f} pts or McNemar p ≥ 0.05) — inconclusive")
+    guards = {}
+    for g in ("mathvista", "mmmu"):
+        if g not in res:
+            guards[g] = "not evaluated"
+            continue
+        r = res[g]
+        glo, ghi = r["ci"]["ci_lo"], r["ci"]["ci_hi"]
+        if ghi < 0:
+            guards[g] = f"confirmed drop: Δ {pct(r['delta'])} pts, CI [{pct(glo)}, {pct(ghi)}]"
+        else:
+            ruled = f"drops larger than {abs(100 * glo):.1f} pts are ruled out" if glo < 0 else "no drop at all within the CI"
+            guards[g] = f"no detectable transfer cost (Δ {pct(r['delta'])} pts, CI [{pct(glo)}, {pct(ghi)}]); {ruled}"
+    cost = any(v.startswith("confirmed drop") for v in guards.values())
+    final = "Helps in-domain, costs transfer" if helps and cost else primary
+    return {"final": final, "primary": primary, "helps": helps, "transfer_cost": cost, "guardrails": guards}
+
+
+# ── Training log ──────────────────────────────────────────────────────────────
+
+def training_health(log: List[dict]) -> dict:
+    if not log:
+        return {}
+    z = [r.get("frac_reward_zero_std") for r in log if r.get("frac_reward_zero_std") is not None]
+    rw = [r.get("reward") for r in log if r.get("reward") is not None]
+    ln = [r.get("completions/mean_length") for r in log if r.get("completions/mean_length") is not None]
+    fm = [r.get("rewards/format_reward/mean") for r in log if r.get("rewards/format_reward/mean") is not None]
+    k = max(1, min(25, len(rw) // 4))
+    mean = lambda v: sum(v) / len(v) if v else float("nan")
+    return {
+        "steps": len(log), "zero_std_mean": mean(z), "share_steps_zero_std_gt_0.6": mean([x > 0.6 for x in z]),
+        "had_signal": mean(z) <= 0.6,
+        "reward_first": mean(rw[:k]), "reward_last": mean(rw[-k:]), "window": k,
+        "length_first": mean(ln[:k]), "length_last": mean(ln[-k:]),
+        "format_mean": mean(fm), "format_min": min(fm) if fm else None,
+        "clipped_mean": mean([r.get("completions/clipped_ratio", 0) for r in log]),
+        "sec_per_step_mean": mean([r["sec_per_step"] for r in log if "sec_per_step" in r]),
+    }
+
+
+# ── Figures ───────────────────────────────────────────────────────────────────
+
+def figures(out: Path, res: Dict[str, dict], log: List[dict], curve: List[dict],
+            proc: Dict[str, Dict[str, dict]]) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    # 1. forest plot
+    benches = [b for b in BENCHES if b in res][::-1]
+    fig, ax = plt.subplots(figsize=(7, 0.7 * len(benches) + 1.2))
+    for y, b in enumerate(benches):
+        r = res[b]
+        lo, hi = 100 * r["ci"]["ci_lo"], 100 * r["ci"]["ci_hi"]
+        ax.plot([lo, hi], [y, y], color="#3b6fb6", lw=2)
+        ax.plot(100 * r["delta"], y, "o", color="#3b6fb6" if b != "geoqa_test" else "#b6503b", ms=8)
+    ax.axvline(0, color="#888", lw=1, ls="--")
+    ax.set_yticks(range(len(benches)), [NAMES[b] for b in benches])
+    ax.set_xlabel("Δ accuracy, GRPO − SFT (pts), 95% CI")
+    ax.set_title("E4.2 pilot: GRPO vs SFT (GeoQA+ CI resamples diagrams)")
+    fig.tight_layout()
+    fig.savefig(out / "fig_delta_forest.png", dpi=150)
+    plt.close(fig)
+
+    # 2. training curves
+    if log:
+        steps = [r["step"] for r in log]
+        keys = [("reward", "mean reward"), ("frac_reward_zero_std", "share of zero-variance groups"),
+                ("completions/mean_length", "mean completion length (tokens)"),
+                ("rewards/format_reward/mean", "format reward")]
+        fig, axs = plt.subplots(2, 2, figsize=(10, 6.5))
+        for ax, (k, lab) in zip(axs.flat, keys):
+            v = [r.get(k) for r in log]
+            ax.plot(steps, v, color="#9bb7dd", lw=1)
+            w = 10
+            roll = [sum(x for x in v[max(0, i - w + 1): i + 1] if x is not None) /
+                    max(1, sum(1 for x in v[max(0, i - w + 1): i + 1] if x is not None)) for i in range(len(v))]
+            ax.plot(steps, roll, color="#1f4e8c", lw=2, label="10-step mean")
+            if k == "frac_reward_zero_std":
+                ax.axhline(0.6, color="#b6503b", ls="--", lw=1, label="60% warning level")
+            ax.set_title(lab, fontsize=10)
+            ax.set_xlabel("step")
+            ax.legend(fontsize=8)
+        fig.tight_layout()
+        fig.savefig(out / "fig_training_curves.png", dpi=150)
+        plt.close(fig)
+
+    # 3. learning curve
+    if curve:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        xs = [c["step"] for c in curve]
+        ys = [100 * c["acc"] for c in curve]
+        err = [[100 * (c["acc"] - c["ci"][0]) for c in curve], [100 * (c["ci"][1] - c["acc"]) for c in curve]]
+        ax.errorbar(xs, ys, yerr=err, fmt="o-", color="#1f4e8c", capsize=4)
+        ax.set_xlabel("GRPO step (0 = SFT)")
+        ax.set_ylabel("GeoQA+ test accuracy (%)")
+        ax.set_title("Learning curve (Wilson 95% CI)")
+        fig.tight_layout()
+        fig.savefig(out / "fig_learning_curve.png", dpi=150)
+        plt.close(fig)
+
+    # 4. length
+    if "geoqa_test" in proc.get("sft", {}):
+        fig, axs = plt.subplots(1, 2, figsize=(11, 4))
+        for tag, col in (("sft", "#9bb7dd"), ("grpo", "#b6503b")):
+            lens = proc[tag]["geoqa_test"]["_lens"]
+            axs[0].hist(lens, bins=30, alpha=0.6, color=col, label=tag.upper())
+        axs[0].set_xlabel("response length (tokens), GeoQA+ test")
+        axs[0].set_ylabel("items")
+        axs[0].legend()
+        width = 0.38
+        for k, (tag, col) in enumerate((("sft", "#9bb7dd"), ("grpo", "#b6503b"))):
+            q = proc[tag]["geoqa_test"]["acc_by_length_quartile"]
+            axs[1].bar([i + (k - 0.5) * width for i in range(4)], [100 * (x or 0) for x in q],
+                       width=width, color=col, label=tag.upper())
+        axs[1].set_xticks(range(4), ["Q1 (short)", "Q2", "Q3", "Q4 (long)"])
+        axs[1].set_ylabel("accuracy (%)")
+        axs[1].set_title("Accuracy by response-length quartile (per model)")
+        axs[1].set_ylim(0, 105)
+        axs[1].legend(loc="lower right", ncol=2)
+        fig.tight_layout()
+        fig.savefig(out / "fig_length.png", dpi=150)
+        plt.close(fig)
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    p = base_argparser("E4.2 Task 7 — report and pre-registered verdict (put --set last)")
+    p.add_argument("--sft-tag", default="sft")
+    p.add_argument("--grpo-tag", default="grpo_s42")
+    p.add_argument("--ckpts", default="grpo_s42_ckpt50:50,grpo_s42_ckpt100:100",
+                   help="tag:step pairs for the learning curve (GeoQA+ only)")
+    p.add_argument("--final-step", type=int, default=None, help="default: grpo.max_steps")
+    p.add_argument("--grpo-run", default=None, help="GRPO run dir with train_log.jsonl "
+                                                    "(default: <output_root>/e4_2/e4_2_grpo_s42)")
+    p.add_argument("--n-boot", type=int, default=10_000)
+    p.add_argument("--out-dir", default=None)
+    args = p.parse_args()
+    cfg = load_config(args.config, overrides=args.set or [])
+
+    root = Path(cfg["output_root"]) / "e4_2"
+    eval_dir = root / "eval"
+    out = Path(args.out_dir) if args.out_dir else root / "report"
+    out.mkdir(parents=True, exist_ok=True)
+    run = Path(args.grpo_run) if args.grpo_run else root / "e4_2_grpo_s42"
+    final_step = args.final_step or int(cfg["grpo"]["max_steps"])
+
+    # ── comparisons ──
+    res, proc = {}, {"sft": {}, "grpo": {}}
+    for b in BENCHES:
+        sft = load_rows(eval_dir / args.sft_tag / f"eval_{b}.jsonl")
+        grpo = load_rows(eval_dir / args.grpo_tag / f"eval_{b}.jsonl")
+        if not sft or not grpo:
+            print(f"[report] {b}: missing in {'SFT' if not sft else 'GRPO'} — skipped")
+            continue
+        res[b] = compare(b, sft, grpo, args.n_boot)
+        for tag, rows, corr in (("sft", sft, res[b]["a"]), ("grpo", grpo, res[b]["b"])):
+            m = process_metrics(rows, dict(zip(res[b]["ids"], corr)))
+            m["_lens"] = [rows[i].get("n_new_tokens", 0) for i in res[b]["ids"]]
+            proc[tag][b] = m
+    if "geoqa_test" not in res:
+        sys.exit("✗  primary endpoint (geoqa_test) missing for one of the models — nothing to decide")
+    v = verdict(res)
+
+    # ── learning curve ──
+    curve = [{"step": 0, "tag": args.sft_tag, "acc": res["geoqa_test"]["acc_sft"], "ci": res["geoqa_test"]["ci_sft"]}]
+    for pair in [x for x in args.ckpts.split(",") if x.strip()]:
+        tag, step = pair.split(":")
+        rows = load_rows(eval_dir / tag / "eval_geoqa_test.jsonl")
+        if rows:
+            if set(rows) != set(res["geoqa_test"]["ids"]):
+                print(f"[report] ⚠ {tag}: GeoQA+ ids differ from SFT — left out of the learning curve")
+                continue
+            sc = score_rows("geoqa_test", rows)
+            k = sum(sc.values())
+            curve.append({"step": int(step), "tag": tag, "acc": k / len(sc), "ci": wilson_ci(k, len(sc))})
+    curve.append({"step": final_step, "tag": args.grpo_tag, "acc": res["geoqa_test"]["acc_grpo"],
+                  "ci": res["geoqa_test"]["ci_grpo"]})
+    curve.sort(key=lambda c: c["step"])
+
+    # ── training log ──
+    log_path = run / "train_log.jsonl"
+    log = [json.loads(l) for l in open(log_path) if l.strip()] if log_path.is_file() else []
+    health = training_health(log)
+
+    # ── outputs ──
+    figures(out, res, log, curve, proc)
+    write_tables(out, res)
+    write_flips(out, res, eval_dir, args)
+    write_verdict(out, res, v, health, curve)
+    write_summary(out, res, v, health, curve, proc, cfg, args, eval_dir)
+    print((out / "verdict.md").read_text())
+    print(f"→ report written to {out}")
+
+
+def write_tables(out: Path, res: Dict[str, dict]) -> None:
+    head = ["benchmark", "role", "n", "SFT acc", "SFT 95% CI", "GRPO acc", "GRPO 95% CI",
+            "Δ (pts)", "Δ 95% CI", "CI method", "right→wrong", "wrong→right", "McNemar p"]
+    rows = []
+    for b in BENCHES:
+        if b not in res:
+            continue
+        r = res[b]
+        rows.append([NAMES[b], r["role"], r["n"], f"{100 * r['acc_sft']:.1f}",
+                     f"[{100 * r['ci_sft'][0]:.1f}, {100 * r['ci_sft'][1]:.1f}]", f"{100 * r['acc_grpo']:.1f}",
+                     f"[{100 * r['ci_grpo'][0]:.1f}, {100 * r['ci_grpo'][1]:.1f}]", pct(r["delta"]),
+                     f"[{pct(r['ci']['ci_lo'])}, {pct(r['ci']['ci_hi'])}]",
+                     "bootstrap over diagrams" if b == "geoqa_test" else "bootstrap over items",
+                     r["right_to_wrong"], r["wrong_to_right"],
+                     f"{r['mcnemar_p']:.3f}" if b == "geoqa_test" else f"({r['mcnemar_p']:.3f}, not tested)"])
+    with open(out / "results_table.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(head)
+        w.writerows(rows)
+    md = "| " + " | ".join(head) + " |\n|" + "---|" * len(head) + "\n"
+    md += "".join("| " + " | ".join(str(c) for c in r) + " |\n" for r in rows)
+    (out / "results_table.md").write_text(md)
+
+
+def write_flips(out: Path, res: Dict[str, dict], eval_dir: Path, args) -> None:
+    r = res["geoqa_test"]
+    sft = load_rows(eval_dir / args.sft_tag / "eval_geoqa_test.jsonl")
+    grpo = load_rows(eval_dir / args.grpo_tag / "eval_geoqa_test.jsonl")
+    r2w = [i for i, x, y in zip(r["ids"], r["a"], r["b"]) if x and not y]
+    w2r = [i for i, x, y in zip(r["ids"], r["a"], r["b"]) if y and not x]
+    rng = random.Random(0)
+    lines = [f"# GeoQA+ test flips (SFT → GRPO)\n",
+             f"- right → wrong: **{len(r2w)}**  ·  wrong → right: **{len(w2r)}**  ·  "
+             f"McNemar p = {r['mcnemar_p']:.3f}\n"]
+    for title, ids in (("Wrong → right (GRPO fixed)", w2r), ("Right → wrong (GRPO broke)", r2w)):
+        lines.append(f"\n## {title}\n")
+        for i in rng.sample(ids, min(3, len(ids))):
+            q = sft[i]["question"]
+            lines.append(f"\n### `{i}` · {(sft[i].get('metadata') or {}).get('image', '')} · label **{sft[i]['gt_answer']}**\n")
+            lines.append("```\n" + q.strip() + "\n```\n")
+            lines.append(f"- SFT CONCLUSION: `{(extract_conclusion(sft[i]['response']) or '—').strip()[:200]}`\n")
+            lines.append(f"- GRPO CONCLUSION: `{(extract_conclusion(grpo[i]['response']) or '—').strip()[:200]}`\n")
+    (out / "flips.md").write_text("".join(lines))
+
+
+def write_verdict(out: Path, res, v, health, curve) -> None:
+    p = res["geoqa_test"]
+    c = p["ci"]
+    lines = [
+        "# E4.2 pilot verdict (pre-registered rule)\n",
+        f"\n**{v['final']}.**\n",
+        f"\n- Primary endpoint, GeoQA+ held-out test (n = {p['n']} items on {c['n_clusters']} diagrams): "
+        f"SFT {100 * p['acc_sft']:.1f}% → GRPO {100 * p['acc_grpo']:.1f}%, "
+        f"Δ = {pct(p['delta'])} pts, 95% CI [{pct(c['ci_lo'])}, {pct(c['ci_hi'])}] (bootstrap over diagrams; "
+        f"item bootstrap [{pct(p['boot_item']['ci_lo'])}, {pct(p['boot_item']['ci_hi'])}]), "
+        f"exact McNemar p = {p['mcnemar_p']:.3f} ({p['wrong_to_right']} wrong→right vs {p['right_to_wrong']} right→wrong).\n",
+        f"- Smallest effect this test could detect with 80% power: ≈ {100 * p['detectable_effect']:.1f} pts.\n",
+    ]
+    for g, txt in v["guardrails"].items():
+        lines.append(f"- {NAMES[g]} guardrail: {txt}.\n")
+    if "mathvision" in res:
+        m = res["mathvision"]
+        lines.append(f"- MathVision (secondary, trend only): Δ {pct(m['delta'])} pts, "
+                     f"CI [{pct(m['ci']['ci_lo'])}, {pct(m['ci']['ci_hi'])}].\n")
+    if health:
+        lines.append(f"- Training signal: zero-variance groups {100 * health['zero_std_mean']:.0f}% on average "
+                     f"({'below' if health['had_signal'] else 'ABOVE'} the 60% warning level); "
+                     f"format reward mean {health['format_mean']:.2f}; mean completion length "
+                     f"{health['length_first']:.0f} → {health['length_last']:.0f} tokens "
+                     f"(first vs last {health['window']} steps).\n")
+    lines.append("- Learning curve (GeoQA+ test): " + ", ".join(
+        f"step {c_['step']} {100 * c_['acc']:.1f}%" for c_ in curve) + ".\n")
+    mism = {b: r["batch_size_mismatch"] for b, r in res.items() if r["batch_size_mismatch"]}
+    if mism:
+        lines.append(f"- ⚠ Items evaluated with a different batch size in the two runs (adds decoding noise): {mism}.\n")
+    lines.append("\n*One seed: pilot evidence only. The roadmap gate needs three seeds.*\n")
+    (out / "verdict.md").write_text("".join(lines))
+
+
+def write_summary(out, res, v, health, curve, proc, cfg, args, eval_dir) -> None:
+    def clean(r):
+        return {k: v_ for k, v_ in r.items() if k not in ("ids", "a", "b")}
+    meta = {}
+    for tag in [args.sft_tag, args.grpo_tag] + [x.split(":")[0] for x in args.ckpts.split(",") if x.strip()]:
+        f = eval_dir / tag / "meta.json"
+        if f.is_file():
+            m = json.loads(f.read_text())
+            meta[tag] = {k: m.get(k) for k in ("adapter", "limit", "git_commit", "torch", "transformers", "peft", "timestamp")}
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    except Exception:
+        commit = None
+    summary = {
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"), "git_commit": commit, "verdict": v,
+        "results": {b: clean(r) for b, r in res.items()}, "training_health": health,
+        "learning_curve": curve,
+        "process_metrics": {t: {b: {k: v_ for k, v_ in m.items() if k != "_lens"} for b, m in d.items()}
+                            for t, d in proc.items()},
+        "eval_runs": meta, "grpo_config": cfg.get("grpo"), "eval_config": cfg.get("eval_e4_2"),
+    }
+    (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()

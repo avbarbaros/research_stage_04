@@ -143,6 +143,7 @@ One notebook cell that trains, then evaluates `adapter_final` on all four benchm
 - `paired_bootstrap(a, b, n=10000, seed=0)` gives Δ and its 95% CI; `mcnemar_exact(b, c)` gives the two-sided binomial p. Items are joined by id; the report fails if the id sets differ.
 - Writes the outputs listed under "What you will show tomorrow", plus the verdict from the pre-registered rule.
 - **Accept:** SFT vs itself gives Δ = 0 and CI [0, 0]; a synthetic case with known Δ recovers it.
+- *Result (2026-11-30, passed):* `tests/test_stats.py` — self-comparison gives Δ = 0, CI [0, 0] (item and diagram bootstrap); planted Δ of +5, −4, +10 pts recovered inside their CIs; diagram bootstrap wider than item bootstrap for correlated items; exact McNemar reproduces p = 0.0328. `tests/test_report_verdict.py` covers every branch of the decision rule, including "CI excludes 0 but below the +3 pt / p < 0.05 threshold" (reported as inconclusive; the original rule had no branch for it). End-to-end run on synthetic evaluation files: every accuracy and flip count matches independently computed values. The primary CI resamples diagrams (Task 1 note); the item-bootstrap CI is reported alongside.
 
 ### Task 8 — Bookkeeping
 
