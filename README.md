@@ -9,7 +9,7 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 |------|--------------------------|--------|-------------|
 | E4.1 | `E4_1_sft_baseline.py`   | ✅     | SFT on LLaVA-CoT-100k; eval on MathVista / MathVision / MMMU — [report](docs/E4_1_SFT.md) |
 | E4.2 | `E4_2_grpo.py`           | 🟡 pilot (1 seed) | GRPO (TRL, Dr. GRPO) on the E4.1 SFT adapter; held-out GeoQA+ — [report](docs/E4_2_GRPO.md), [plan](docs/E4_2_PLAN.md) |
-| E4.3 | `E4_3_cold_start.py`     | —      | Ablation: cold-start CoT vs RL-only |
+| E4.3 | `E4_3_cold_start.py`     | 🟡 pilot (1 seed) | Ablation: cold start (SFT → GRPO) vs RL-only (GRPO from Instruct) — [report](docs/E4_3_COLD_START.md), [plan](docs/E4_3_PLAN.md) |
 | E4.4 | `E4_4_reward_surgery.py` | —      | Novel reward component (grounding-consistency) |
 | E4.5 | `E4_5_overthinking.py`   | —      | Accuracy vs reasoning-length audit |
 | E4.6 | `E4_6_transfer.py`       | —      | Out-of-domain generalisation test |
@@ -168,6 +168,8 @@ research_stage_04/
 ├── E4_2_eval.py                # E4.2 Task 4: one evaluation harness for every model
 ├── E4_2_grpo.py                # E4.2 Task 5: GRPO training (TRL)
 ├── E4_2_report.py              # E4.2 Task 7: statistics, figures, verdict
+├── E4_3_cold_start.py          # E4.3: RL-only GRPO from the Instruct model (wraps E4_2_grpo.py)
+├── E4_3_report.py              # E4.3: cold start vs RL-only, verdict
 ├── common/
 │   ├── config.py               # config loading, run dirs, seeds
 │   ├── dataset_loaders.py      # SFT data + eval benchmarks (images decoded lazily)
@@ -178,7 +180,7 @@ research_stage_04/
 │   ├── batched_generate.py     # batched greedy generation (left padding, resumable)
 │   └── stats.py                # paired bootstrap (item / cluster), McNemar, Wilson
 ├── tests/                      # pytest: rewards, scoring, stats, verdict rule
-├── docs/                       # plans and result write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO)
+├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START)
 └── outputs/                    # git-ignored run artifacts
 ```
 
@@ -247,6 +249,30 @@ model's answers could not be read.
 - **Limits:** one seed; effect below the test's 80%-power detectable effect (≈ 7 pts), so it is
   likely overestimated. Multi-seed replication was not run (time).
 
+## Results — E4.3 (cold start vs RL-only, pilot, 1 seed per arm)
+
+RL-only = the same GRPO run as E4.2 (prompts, order, steps, LR, seed, loss), started from the Instruct
+model with a fresh LoRA instead of the SFT adapter; accuracy reward read leniently (free-text answers
+accepted, identical to the strict rule when a CONCLUSION block exists). GeoQA+ scored with the lenient
+rule for every model. Decision rule fixed before the run (`docs/E4_3_PLAN.md`); write-up in
+[`docs/E4_3_COLD_START.md`](docs/E4_3_COLD_START.md).
+
+| Benchmark (n) | Instruct | SFT | Cold start | RL-only | Cold start − RL-only [95% CI] | RL-only − Instruct [95% CI] |
+|---|---:|---:|---:|---:|---|---|
+| GeoQA+ test, lenient (400) | 69.5% | 71.5% | 76.8% | 72.0% | **+4.8 [−0.3, +10.0]**, p = 0.070 | +2.5 [−1.0, +6.1] |
+| MathVista testmini (1000) | 61.4% | 61.2% | 63.3% | 61.6% | +1.7 [−1.1, +4.5] | +0.2 [−1.4, +1.7] |
+| MMMU validation (300) | 51.0% | 50.7% | 50.7% | 49.3% | +1.3 [−4.0, +7.0] | −1.7 [−5.0, +1.7] |
+| MathVision test (300) | 23.7% | 20.3% | 22.7% | 26.7% | −4.0 [−10.3, +2.0] | +3.0 [−1.3, +7.7] |
+
+- **Verdict (pre-registered): no measurable benefit of the cold start** — a near miss in its favour
+  (CI just includes 0; detectable effect ≈ 7 pts).
+- **Neither stage alone helped measurably; together they did:** SFT − Instruct +2.0 (n.s.), RL-only −
+  Instruct +2.5 (n.s.), cold start − Instruct +7.2 [+2.5, +12.2] (p = 0.002; +5.5 on readable answers).
+- **RL-only learned little:** flat test curve (69.5 → 72.0%), training accuracy 0.68 → 0.60 on the same
+  prompts where the cold start rose, longer answers (421 → 449 tokens), ~5% of completions truncated,
+  never adopted the four-tag format, lower sampling entropy.
+- **No transfer cost** for RL-only on MathVista or MMMU.
+
 ## Progress log
 
 | Date | Experiment | Result | Decision it informs |
@@ -256,3 +282,4 @@ model's answers could not be read.
 | 2026-11-30 | E4.2 GRPO pilot (seed 42) | GeoQA+ +5.2 pts [+0.3, +10.3], p = 0.046 → "RL helps (pilot)"; no transfer cost; readable-only gain +4.0 [−1.0, +9.0] | RL is worth pursuing on this setup; the reasoning gain needs replication (seeds 43/44) before it is a finding |
 | 2026-11-30 | E4.2 replication | Seeds 43/44 not run (time constraint) | E4.2 stays "pilot (1 seed)"; claims limited to pilot evidence |
 | 2026-11-30 | E4.2 Instruct comparison (same harness) | GeoQA+ (lenient scorer): Instruct 69.5% → SFT 71.5% (+2.0, n.s.) → GRPO 76.8% (+7.2 vs Instruct, p = 0.002); general benchmarks unchanged | The in-domain gain comes from the RL stage, not SFT; E4.3 (RL directly from Instruct) tests whether SFT is needed at all |
+| 2026-12-01 | E4.3 cold start vs RL-only (seed 42) | Cold start 76.8% vs RL-only 72.0% on GeoQA+, Δ +4.8 [−0.3, +10.0], p = 0.070 → "no measurable benefit" (near miss); RL-only − Instruct +2.5 n.s.; no transfer cost | Keep the SFT cold start for later RL experiments: only SFT → GRPO beat Instruct significantly; RL-only's long, unstructured answers wasted budget. Replication (seeds) and an RL-only variant with a format prompt would settle it |
