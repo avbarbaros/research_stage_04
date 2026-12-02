@@ -50,7 +50,7 @@ def discordant(a: Sequence[int], b: Sequence[int]) -> Tuple[int, int]:
             sum(1 for x, y in zip(a, b) if y and not x))
 
 
-def paired_bootstrap(a: Sequence[int], b: Sequence[int], n: int = 10_000, seed: int = 0,
+def paired_bootstrap(a: Sequence[float], b: Sequence[float], n: int = 10_000, seed: int = 0,
                      clusters: Optional[Sequence[Hashable]] = None) -> Dict[str, float]:
     """
     Δ = mean(b) − mean(a), percentile 95% CI and bootstrap SE.
@@ -59,7 +59,7 @@ def paired_bootstrap(a: Sequence[int], b: Sequence[int], n: int = 10_000, seed: 
     """
     if len(a) != len(b) or not a:
         raise ValueError("a and b must be non-empty and the same length")
-    diffs = [int(y) - int(x) for x, y in zip(a, b)]
+    diffs = [float(y) - float(x) for x, y in zip(a, b)]   # 0/1 outcomes or continuous scores
     delta = sum(diffs) / len(diffs)
     rng = random.Random(seed)
 
