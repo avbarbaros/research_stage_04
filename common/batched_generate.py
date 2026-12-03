@@ -15,6 +15,11 @@ B items per forward pass:
 Each output line has the E4.1 fields (id, question, response, gt_answer,
 metadata) plus n_new_tokens, hit_limit (no end-of-sequence token within
 max_new_tokens) and batch_size.
+
+An example may carry `assistant_prefix` (E4.5 early-answer probe): text placed
+after the chat template's generation prompt, so the model continues an answer
+that has already begun. `response` is then only the continuation. Examples
+without it are prompted exactly as before.
 """
 
 from __future__ import annotations
@@ -51,11 +56,11 @@ def _messages(image: Any, question: str) -> List[Dict]:
     ]}]
 
 
-def _prompt_cost(image, question: str, max_pixels: Optional[int]) -> float:
+def _prompt_cost(image, question: str, max_pixels: Optional[int], prefix: str = "") -> float:
     """Rough prompt length in tokens: visual tokens after the max_pixels cap + text."""
     w, h = image.size
     px = w * h if not max_pixels else min(w * h, max_pixels)
-    return px / (PATCH * PATCH) + len(question) / 4
+    return px / (PATCH * PATCH) + (len(question) + len(prefix)) / 4
 
 
 def _eos_ids(model, processor) -> set:
@@ -70,6 +75,7 @@ def _eos_ids(model, processor) -> set:
 def _generate(model, processor, batch: List[Dict], gen_kwargs: Dict, eos: set) -> List[Dict]:
     texts = [processor.apply_chat_template(_messages(b["_image"], b["question"]),
                                            tokenize=False, add_generation_prompt=True)
+             + b.get("assistant_prefix", "")
              for b in batch]
     inputs = processor(text=texts, images=[b["_image"] for b in batch],
                        padding=True, return_tensors="pt").to(model.device)
@@ -153,7 +159,7 @@ def generate_batched(
         if img is None:
             print(f"[{desc}] ⚠ could not decode image for {ex['id']} — skipped")
             continue
-        costs.append((_prompt_cost(img, ex["question"], max_pixels), ex))
+        costs.append((_prompt_cost(img, ex["question"], max_pixels, ex.get("assistant_prefix", "")), ex))
         img.close()
     costs.sort(key=lambda c: c[0])
     ordered = [ex for _, ex in costs]
