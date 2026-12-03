@@ -68,6 +68,9 @@ def test_last_math_value_none_without_numbers():
     ("<CONCLUSION> 20 </CONCLUSION>", "21.6", False),                   # 7.4% off
     ("<CONCLUSION> 1,216 </CONCLUSION>", "1216", True),
     ("<CONCLUSION> In 2014 the value was 17. </CONCLUSION>", "17", True),   # last number of the phrase
+    ("<CONCLUSION> 25/24 </CONCLUSION>", "1.058333333", True),            # fraction, 1.6% off
+    ("<CONCLUSION> \\(\\frac{25}{24}\\) </CONCLUSION>", "1.058333333", True),
+    ("<CONCLUSION> $1,250 </CONCLUSION>", "1250", True),
     ("<CONCLUSION>No, it does not.</CONCLUSION>", "No", True),
     ("<CONCLUSION>Yes</CONCLUSION>", "No", False),
     ("Italy has the highest value.\n\n**Italy**", "Italy", True),

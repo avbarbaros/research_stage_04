@@ -379,9 +379,9 @@ def extract_yes_no(response: str) -> Optional[str]:
 
 
 def _chart_number(s: str) -> Optional[float]:
-    s = (s or "").replace(",", "").replace("%", " ").replace("$", " ")
-    nums = re.findall(r"-?\d+(?:\.\d+)?", s)
-    return float(nums[-1]) if nums else None
+    """Last numeric value of an answer phrase; fractions count ("25/24", "\\frac{25}{24}" → 1.0417)."""
+    s = (s or "").replace("%", " ").replace("$", " ")
+    return last_math_value(s)
 
 
 def extract_chartqa(response: str, gt_answer: str) -> Optional[str]:
