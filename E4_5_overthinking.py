@@ -113,10 +113,17 @@ def audit_bench(bench: str, rows: Dict[str, Dict[str, dict]]) -> Dict:
                                       "n_short": len(v["short"]), "n_long": len(v["long"])}
                                   for b, v in bins.items()},
         }
+    # Relative length: each answer's tokens / that model's median on this benchmark. Raw lengths
+    # mostly encode which model wrote the answer (GRPO is shorter than Instruct on GeoQA+, longer on
+    # MathVista), so the raw test reduces to "which model is more accurate"; the relative test asks
+    # whether the right answer was unusually short *for its model*.
+    rel = {m: {i: v / (st.median(d.values()) or 1.0) for i, v in d.items()} for m, d in lens.items()}
     for a, b in PAIRS:
         if a in rows and b in rows:
-            c = shorter_wins(lens[a], lens[b], cor[a], cor[b])
+            c = shorter_wins(rel[a], rel[b], cor[a], cor[b])
             c["p"] = mcnemar_exact(c["shorter_right"], c["longer_right"])
+            raw = shorter_wins(lens[a], lens[b], cor[a], cor[b])
+            c["raw"] = {**raw, "p": mcnemar_exact(raw["shorter_right"], raw["longer_right"])}
             out["sign_tests"][f"{a}|{b}"] = c
     return out
 
@@ -152,13 +159,18 @@ def write_audit_md(res: Dict[str, Dict], path: Path) -> None:
                 cells.append("–" if not d else f"{_pct(d['acc_short'])} / {_pct(d['acc_long'])} ({d['n']})")
             L.append(f"| {_model_name(m)} | " + " | ".join(cells) + " |")
         if r["sign_tests"]:
-            L += ["\n**Same item, different models** (items where exactly one model is right):\n",
-                  "| Pair | right answer shorter | right answer longer | equal length | sign test p |",
-                  "|---|---:|---:|---:|---:|"]
+            L += ["\n**Same item, different models** (items where exactly one model is right). *Relative* length = "
+                  "tokens / the model's median on this benchmark, so the test asks whether the right answer was "
+                  "unusually short for the model that wrote it. *Raw* length is shown for reference only: it mostly "
+                  "says which model wrote the answer.\n",
+                  "| Pair | right answer relatively shorter | relatively longer | sign test p | raw: shorter / longer, p |",
+                  "|---|---:|---:|---:|---|"]
             for k, c in r["sign_tests"].items():
                 a, b = k.split("|")
+                rw = c.get("raw") or {}
                 L.append(f"| {_model_name(a)} vs {_model_name(b)} | {c['shorter_right']} | {c['longer_right']} | "
-                         f"{c['ties']} | {c['p']:.3f} |")
+                         f"{c['p']:.3f} | {rw.get('shorter_right', '–')} / {rw.get('longer_right', '–')}, "
+                         f"{rw.get('p', float('nan')):.3f} |")
         L.append("")
     path.write_text("\n".join(L) + "\n")
 
