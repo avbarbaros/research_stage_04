@@ -98,6 +98,7 @@ Per model, on the 400 GeoQA+ items: acc(*f*) is the accuracy of the forced answe
      python E4_5_overthinking.py probe --tag grpo_s42 --set output_root=$OUT               # full, ≈ 30 min
      ```
 3. **Probe runs:** SFT and GRPO on the 400 GeoQA+ items (about 1 h in total), then the validity check.
+3a. *Result (2026-12-03):* both probes valid (f = 100% reproduces 400/400 SFT and 392/400 GRPO answers). **Verdict, both models: reasoning used to the end** (Δ_tail SFT +7.8 [+1.7, +13.7], p = 0.007; GRPO +13.8 [+8.7, +19.0], p < 0.001). Abandoned correct answers SFT 39 vs GRPO 16 (−5.8 pts [−9.2, −2.4]); late fixes 66 vs 69. Write-up: `docs/E4_5_OVERTHINKING.md`.
 4. **Report:** `E4_5_report.py` (verdict per the rule above, figures: accuracy vs reasoning fraction and vs tokens for both models), write-up `docs/E4_5_OVERTHINKING.md`, README row and progress log.
 5. *(Optional)* **Part C** and the MathVista extension, if time allows.
 

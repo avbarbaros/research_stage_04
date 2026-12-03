@@ -11,7 +11,7 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 | E4.2 | `E4_2_grpo.py`           | 🟡 pilot (1 seed) | GRPO (TRL, Dr. GRPO) on the E4.1 SFT adapter; held-out GeoQA+ — [report](docs/E4_2_GRPO.md), [plan](docs/E4_2_PLAN.md) |
 | E4.3 | `E4_3_cold_start.py`     | 🟡 pilot (1 seed) | Ablation: cold start (SFT → GRPO) vs RL-only (GRPO from Instruct) — [report](docs/E4_3_COLD_START.md), [plan](docs/E4_3_PLAN.md) |
 | E4.4 | `E4_4_grounding_check.py` | ⛔ stopped at go/no-go | Novel reward component (grounding-consistency): metric failed its validity check, no training run — [report](docs/E4_4_GROUNDING.md), [plan](docs/E4_4_PLAN.md) |
-| E4.5 | `E4_5_overthinking.py`   | —      | Accuracy vs reasoning-length audit |
+| E4.5 | `E4_5_overthinking.py`   | ✅ (1 seed) | Accuracy vs reasoning-length audit: length audit + early-answer probe — [report](docs/E4_5_OVERTHINKING.md), [plan](docs/E4_5_PLAN.md) |
 | E4.6 | `E4_6_transfer.py`       | —      | Out-of-domain generalisation test |
 | E4.7 | `E4_7_quality_rl.py`     | —      | MAVERIC-style quality-aware RL data selection |
 
@@ -171,6 +171,8 @@ research_stage_04/
 ├── E4_3_cold_start.py          # E4.3: RL-only GRPO from the Instruct model (wraps E4_2_grpo.py)
 ├── E4_3_report.py              # E4.3: cold start vs RL-only, verdict
 ├── E4_4_grounding_check.py     # E4.4 Task 1: grounding metric on existing outputs, hand check, go/no-go
+├── E4_5_overthinking.py        # E4.5: length audit, early-answer probe (cut reasoning, force CONCLUSION)
+├── E4_5_report.py              # E4.5: probe statistics, figure, verdict
 ├── common/
 │   ├── config.py               # config loading, run dirs, seeds
 │   ├── dataset_loaders.py      # SFT data + eval benchmarks (images decoded lazily)
@@ -178,11 +180,12 @@ research_stage_04/
 │   ├── collator.py             # VLM data collator (label masking)
 │   ├── e4_2_data.py            # GeoQA+ choice parsing and CONCLUSION → label
 │   ├── rewards.py              # GRPO accuracy and format rewards (= GeoQA+ scorer)
-│   ├── batched_generate.py     # batched greedy generation (left padding, resumable)
+│   ├── batched_generate.py     # batched greedy generation (left padding, resumable, optional assistant prefix)
 │   ├── grounding.py            # E4.4 caption grounding metric (entities, precision / recall / F0.5)
+│   ├── overthinking.py         # E4.5 reasoning cuts, probe prompts, length-audit helpers
 │   └── stats.py                # paired bootstrap (item / cluster, 0/1 or continuous), McNemar, Wilson
 ├── tests/                      # pytest: rewards, scoring, stats, verdict rules, grounding metric
-├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING)
+├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING, E4_5_PLAN, E4_5_OVERTHINKING)
 └── outputs/                    # git-ignored run artifacts
 ```
 
@@ -294,6 +297,27 @@ existing outputs (`docs/E4_4_PLAN.md`); write-up in [`docs/E4_4_GROUNDING.md`](d
 - Trained on this signal the model would mainly learn to drop true observations; no training run was made.
   A grounding reward needs real diagram annotations or an image-based judge.
 
+## Results — E4.5 (overthinking audit, 1 seed per model)
+
+Early-answer probe (GeoQA+ test, 400 items): each model's own greedy answer is cut after 0–100% of its
+reasoning tokens and the model is forced to conclude. Valid (100% cut reproduces 400/400 SFT and 392/400
+GRPO answers). Decision rule fixed before the run (`docs/E4_5_PLAN.md`); write-up in
+[`docs/E4_5_OVERTHINKING.md`](docs/E4_5_OVERTHINKING.md).
+
+| Accuracy with this much reasoning | 0% | 25% | 50% | 75% | final | Δ_tail = final − 75% [95% CI] | Abandoned correct / late fixes |
+|---|---:|---:|---:|---:|---:|---|---|
+| SFT (211 reasoning tokens) | 54.5% | 61.3% | 61.3% | 63.7% | 71.5% | **+7.8 [+1.7, +13.7]** | 39 / 66 |
+| SFT + GRPO (158 tokens) | 61.3% | 62.5% | 62.0% | 63.0% | 76.8% | **+13.8 [+8.7, +19.0]** | 16 / 69 |
+
+- **Verdict (pre-registered), both models: reasoning used to the end** — no overthinking on average; the gain
+  comes in the last quarter of the reasoning, where the computation is finished.
+- **GRPO abandons correct answers less often:** −5.8 pts [−9.2, −2.4] vs SFT (late fixes unchanged), about the
+  size of its accuracy gain. GRPO's forced answer before any reasoning already equals its final answer on 72%
+  of items (SFT 52%).
+- **Length audit (all models, four benchmarks):** GRPO cut reasoning by ~25% on every benchmark; once lengths
+  are compared within each model, same-style models show no consistent "longer answer = wrong answer" effect.
+  Untagged models hit the 1,024-token limit on up to 9% of items.
+
 ## Progress log
 
 | Date | Experiment | Result | Decision it informs |
@@ -305,3 +329,4 @@ existing outputs (`docs/E4_4_PLAN.md`); write-up in [`docs/E4_4_GROUNDING.md`](d
 | 2026-11-30 | E4.2 Instruct comparison (same harness) | GeoQA+ (lenient scorer): Instruct 69.5% → SFT 71.5% (+2.0, n.s.) → GRPO 76.8% (+7.2 vs Instruct, p = 0.002); general benchmarks unchanged | The in-domain gain comes from the RL stage, not SFT; E4.3 (RL directly from Instruct) tests whether SFT is needed at all |
 | 2026-12-01 | E4.3 cold start vs RL-only (seed 42) | Cold start 76.8% vs RL-only 72.0% on GeoQA+, Δ +4.8 [−0.3, +10.0], p = 0.070 → "no measurable benefit" (near miss); RL-only − Instruct +2.5 n.s.; no transfer cost | Keep the SFT cold start for later RL experiments: only SFT → GRPO beat Instruct significantly; RL-only's long, unstructured answers wasted budget. Replication (seeds) and an RL-only variant with a format prompt would settle it |
 | 2026-12-03 | E4.4 grounding metric go/no-go | Hand check: 5/18 flagged entities real errors (27.8%) < 50% required → NO-GO; GRPO left caption precision unchanged (+0.005, n.s.); flagged captions answered correctly less often (72.3 vs 78.5%, descriptive) | No grounding-reward run: a text reference caption is not a usable stand-in for the diagram. Revisit only with diagram annotations or an image judge (input for E5); move on to E4.5 |
+| 2026-12-03 | E4.5 overthinking audit (probe + length audit) | Both models "reasoning used to the end" (Δ_tail SFT +7.8 [+1.7, +13.7], GRPO +13.8 [+8.7, +19.0]); GRPO abandons fewer correct answers (−5.8 pts [−9.2, −2.4]); GRPO's 25% shorter reasoning lost nothing it needed | No length penalty needed for these models. Target instead the derailed final step ("closest option" picks, wrong facts mid-reasoning): candidate filter for E4.7 |
