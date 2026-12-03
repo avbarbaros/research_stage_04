@@ -10,7 +10,7 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 | E4.1 | `E4_1_sft_baseline.py`   | ✅     | SFT on LLaVA-CoT-100k; eval on MathVista / MathVision / MMMU — [report](docs/E4_1_SFT.md) |
 | E4.2 | `E4_2_grpo.py`           | 🟡 pilot (1 seed) | GRPO (TRL, Dr. GRPO) on the E4.1 SFT adapter; held-out GeoQA+ — [report](docs/E4_2_GRPO.md), [plan](docs/E4_2_PLAN.md) |
 | E4.3 | `E4_3_cold_start.py`     | 🟡 pilot (1 seed) | Ablation: cold start (SFT → GRPO) vs RL-only (GRPO from Instruct) — [report](docs/E4_3_COLD_START.md), [plan](docs/E4_3_PLAN.md) |
-| E4.4 | `E4_4_reward_surgery.py` | —      | Novel reward component (grounding-consistency) |
+| E4.4 | `E4_4_grounding_check.py` | ⛔ stopped at go/no-go | Novel reward component (grounding-consistency): metric failed its validity check, no training run — [report](docs/E4_4_GROUNDING.md), [plan](docs/E4_4_PLAN.md) |
 | E4.5 | `E4_5_overthinking.py`   | —      | Accuracy vs reasoning-length audit |
 | E4.6 | `E4_6_transfer.py`       | —      | Out-of-domain generalisation test |
 | E4.7 | `E4_7_quality_rl.py`     | —      | MAVERIC-style quality-aware RL data selection |
@@ -170,6 +170,7 @@ research_stage_04/
 ├── E4_2_report.py              # E4.2 Task 7: statistics, figures, verdict
 ├── E4_3_cold_start.py          # E4.3: RL-only GRPO from the Instruct model (wraps E4_2_grpo.py)
 ├── E4_3_report.py              # E4.3: cold start vs RL-only, verdict
+├── E4_4_grounding_check.py     # E4.4 Task 1: grounding metric on existing outputs, hand check, go/no-go
 ├── common/
 │   ├── config.py               # config loading, run dirs, seeds
 │   ├── dataset_loaders.py      # SFT data + eval benchmarks (images decoded lazily)
@@ -178,9 +179,10 @@ research_stage_04/
 │   ├── e4_2_data.py            # GeoQA+ choice parsing and CONCLUSION → label
 │   ├── rewards.py              # GRPO accuracy and format rewards (= GeoQA+ scorer)
 │   ├── batched_generate.py     # batched greedy generation (left padding, resumable)
-│   └── stats.py                # paired bootstrap (item / cluster), McNemar, Wilson
-├── tests/                      # pytest: rewards, scoring, stats, verdict rule
-├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START)
+│   ├── grounding.py            # E4.4 caption grounding metric (entities, precision / recall / F0.5)
+│   └── stats.py                # paired bootstrap (item / cluster, 0/1 or continuous), McNemar, Wilson
+├── tests/                      # pytest: rewards, scoring, stats, verdict rules, grounding metric
+├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING)
 └── outputs/                    # git-ignored run artifacts
 ```
 
@@ -273,6 +275,25 @@ rule for every model. Decision rule fixed before the run (`docs/E4_3_PLAN.md`); 
   never adopted the four-tag format, lower sampling entropy.
 - **No transfer cost** for RL-only on MathVista or MMMU.
 
+## Results — E4.4 (grounding-consistency reward, stopped at the go/no-go check)
+
+Planned: add a rule-based reward (0.2 × F0.5) for caption facts supported by the question or the GPT-4o
+reference caption to the E4.2 run. Before any GPU time, the metric had to pass three pre-registered checks on
+existing outputs (`docs/E4_4_PLAN.md`); write-up in [`docs/E4_4_GROUNDING.md`](docs/E4_4_GROUNDING.md).
+
+| GeoQA+ test (400), greedy captions | SFT | GRPO step 50 | GRPO step 100 | GRPO final |
+|---|---:|---:|---:|---:|
+| Caption precision (mean) | 0.957 | 0.970 | 0.966 | 0.962 |
+| Captions with ≥ 1 unsupported entity | 31.5% | 23.8% | 29.0% | 28.0% |
+| Accuracy: no flag / ≥ 1 flag | 73.0 / 68.3% | 74.1 / 69.5% | 75.4 / 72.4% | 78.5 / 72.3% |
+
+- **NO-GO:** in a 20-item hand check only **5 / 18 flagged entities were real errors (27.8%, CI 12.5–50.9%)**,
+  against > 50% required. Most flags were true facts that neither the question nor the reference caption
+  states (relation/shape words 0 / 5 real). Reference captions: 15% wrong (passes); room to improve: passes.
+- **GRPO did not change caption grounding:** precision Δ +0.005 [−0.002, +0.013] (225 diagrams).
+- Trained on this signal the model would mainly learn to drop true observations; no training run was made.
+  A grounding reward needs real diagram annotations or an image-based judge.
+
 ## Progress log
 
 | Date | Experiment | Result | Decision it informs |
@@ -283,3 +304,4 @@ rule for every model. Decision rule fixed before the run (`docs/E4_3_PLAN.md`); 
 | 2026-11-30 | E4.2 replication | Seeds 43/44 not run (time constraint) | E4.2 stays "pilot (1 seed)"; claims limited to pilot evidence |
 | 2026-11-30 | E4.2 Instruct comparison (same harness) | GeoQA+ (lenient scorer): Instruct 69.5% → SFT 71.5% (+2.0, n.s.) → GRPO 76.8% (+7.2 vs Instruct, p = 0.002); general benchmarks unchanged | The in-domain gain comes from the RL stage, not SFT; E4.3 (RL directly from Instruct) tests whether SFT is needed at all |
 | 2026-12-01 | E4.3 cold start vs RL-only (seed 42) | Cold start 76.8% vs RL-only 72.0% on GeoQA+, Δ +4.8 [−0.3, +10.0], p = 0.070 → "no measurable benefit" (near miss); RL-only − Instruct +2.5 n.s.; no transfer cost | Keep the SFT cold start for later RL experiments: only SFT → GRPO beat Instruct significantly; RL-only's long, unstructured answers wasted budget. Replication (seeds) and an RL-only variant with a format prompt would settle it |
+| 2026-12-03 | E4.4 grounding metric go/no-go | Hand check: 5/18 flagged entities real errors (27.8%) < 50% required → NO-GO; GRPO left caption precision unchanged (+0.005, n.s.); flagged captions answered correctly less often (72.3 vs 78.5%, descriptive) | No grounding-reward run: a text reference caption is not a usable stand-in for the diagram. Revisit only with diagram annotations or an image judge (input for E5); move on to E4.5 |
