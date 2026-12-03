@@ -232,6 +232,201 @@ def score_mmmu(response: str, gt_answer: str, metadata: Dict[str, Any]) -> bool:
     return pred_letter == gt.upper()
 
 
+# ── E4.6 transfer benchmarks ──────────────────────────────────────────────────
+# All four read the answer leniently, like the MathVista scorer: from the
+# <CONCLUSION> block when there is one (SFT / GRPO always write one), otherwise
+# from the free-text response (Instruct / RL-only). Each has an extract_* that
+# returns None when no answer can be read, used for the no-answer rate.
+
+def _frac_sub(m: re.Match) -> str:
+    """\\frac{a}{b}: plain numbers stay as (a)/(b) (so "4 \\frac{4}{11}" reads as a mixed number);
+    a numerator or denominator that is itself an expression (28√(3)) is evaluated."""
+    a, b = m.group(1).strip(), m.group(2).strip()
+    if re.fullmatch(_NUM, a) and re.fullmatch(_NUM, b):
+        return f"({a})/({b})"
+    va, vb = math_value(a), math_value(b)
+    if va is not None and vb:
+        return repr(va / vb)
+    return f"({a})/({b})"
+
+
+def _mathify(s: str) -> str:
+    """LaTeX math → plain form for numeric evaluation: \\sqrt{3} → √(3), \\frac{a}{b} → (a)/(b)."""
+    s = _strip_latex_text(s or "").replace("$", " ")
+    s = re.sub(r"\\left|\\right", "", s)
+    s = re.sub(r"\\[dt]frac", r"\\frac", s)
+    # roots first, so a fraction like \frac{5\sqrt{2}}{2} has no inner braces left
+    s = re.sub(r"\\sqrt\s*\{\s*([^{}]+?)\s*\}", r"√(\1)", s)
+    s = re.sub(r"\\sqrt\s*(\d+(?:\.\d+)?)", r"√(\1)", s)
+    s = re.sub(r"√\s*\{\s*([^{}]+?)\s*\}", r"√(\1)", s)
+    s = re.sub(r"√\s*(\d+(?:\.\d+)?)", r"√(\1)", s)
+    s = re.sub(r"\\frac\s*\{\s*([^{}]+?)\s*\}\s*\{\s*([^{}]+?)\s*\}", _frac_sub, s)
+    s = s.replace("\\pi", "π").replace("\\cdot", "*").replace("\\times", "*")
+    s = re.sub(r"\^\s*\{?\s*\\circ\s*\}?|°", " ", s)
+    s = re.sub(r"\^\s*\{?\s*\d+\s*\}?|[²³]", " ", s)        # units like cm^2: drop the exponent
+    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)                 # 1,000 → 1000
+    s = re.sub(r"(?<![\d.])(\d+)\s+(\d+)\s*/\s*(\d+)(?![\d.])", r"\1 (\2)/(\3)", s)   # "4 4/11" mixed number
+    return s
+
+
+_NUM = r"\d+(?:\.\d+)?"
+_TERM = re.compile(
+    rf"(?P<int>-?{_NUM})?\s*\*?\s*"
+    rf"(?:\(\s*(?P<fn>{_NUM})\s*\)\s*/\s*\(\s*(?P<fd>{_NUM})\s*\))?\s*"
+    rf"(?:/\s*(?P<den>{_NUM}))?\s*\*?\s*"
+    rf"(?:√\(\s*(?P<sq>{_NUM})\s*\))?\s*\*?\s*"
+    rf"(?P<pi>π)?"
+)
+
+
+def _term_value(m: re.Match) -> Optional[float]:
+    g = m.groupdict()
+    if not any(g[k] for k in ("int", "fn", "sq", "pi")):
+        return None
+    if g["fn"] and float(g["fd"]) == 0 or g["den"] and float(g["den"]) == 0:
+        return None
+    frac = float(g["fn"]) / float(g["fd"]) if g["fn"] else None
+    if g["int"] is not None and frac is not None:
+        i = float(g["int"])               # "4 \frac{4}{11}" is a mixed number
+        base = i + frac if i >= 0 else i - frac
+    elif g["int"] is not None:
+        base = float(g["int"])
+    elif frac is not None:
+        base = frac
+    else:
+        base = 1.0
+    if g["den"]:
+        base /= float(g["den"])
+    if g["sq"]:
+        base *= math.sqrt(float(g["sq"]))
+    if g["pi"]:
+        base *= math.pi
+    return base
+
+
+def math_value(s: str) -> Optional[float]:
+    """Value of a text that is ONE numeric expression ("5 \\sqrt { 3 }", "\\frac{5}{3}\\pi", "7.85"), else None."""
+    t = _mathify(s).strip().rstrip(".")
+    m = _TERM.fullmatch(t)
+    return _term_value(m) if m else None
+
+
+def last_math_value(text: str) -> Optional[float]:
+    """Value of the last numeric expression in a text ("AC = 5√3 ≈ 8.66 units" → 8.66)."""
+    best = None
+    for m in _TERM.finditer(_mathify(text)):
+        if m.group(0).strip():
+            v = _term_value(m)
+            if v is not None:
+                best = v
+    return best
+
+
+def extract_geometry3k(response: str) -> Optional[float]:
+    region = _answer_region(response or "")
+    boxed = _extract_boxed(region)
+    if boxed is not None:
+        v = last_math_value(boxed)
+        if v is not None:
+            return v
+    return last_math_value(region)
+
+
+def score_geometry3k(response: str, gt_answer: str, metadata: Dict[str, Any], tol: float = 0.01) -> bool:
+    """Free-form numeric geometry answer, 1% relative tolerance (answers are often rounded)."""
+    gt = metadata.get("gt_value")
+    gt = math_value(gt_answer) if gt is None else float(gt)
+    pred = extract_geometry3k(response)
+    if gt is None or pred is None:
+        return False
+    if gt == 0:
+        return abs(pred) < 1e-6
+    return abs(pred - gt) / abs(gt) <= tol
+
+
+def _norm_text(s: str) -> str:
+    s = _strip_latex_text(s or "").lower().replace("*", " ")
+    s = re.sub(r"[^\w\s%.-]", " ", s)
+    return re.sub(r"\s+", " ", s).strip().strip(".").strip()
+
+
+_ANSWER_PREFIX = re.compile(r"^(?:the\s+)?(?:final\s+)?answer\s*(?:is)?\s*[:：]?\s*|^therefore,?\s*", re.I)
+
+
+def _short_answer(response: str) -> str:
+    """The answer phrase: \\boxed{} content, else the last non-empty line of the answer region."""
+    region = _answer_region(response or "")
+    boxed = _extract_boxed(region)
+    if boxed is not None:
+        return _strip_latex_text(boxed).strip()
+    lines = [l.strip().strip("*").strip() for l in region.splitlines() if l.strip().strip("*").strip()]
+    line = lines[-1] if lines else ""
+    return _ANSWER_PREFIX.sub("", line).strip()
+
+
+_YES_NO = re.compile(r"\b(yes|no)\b", re.I)
+_NEG = re.compile(r"\b(?:there\s+(?:is|are)\s+no|(?:is|are)\s+not|isn['’]t|aren['’]t|not\s+(?:present|visible)|no\s+\w+\s+(?:is|are)\s+(?:visible|present))\b", re.I)
+
+
+def extract_yes_no(response: str) -> Optional[str]:
+    """'yes' / 'no' from the answer: first yes/no word of the answer phrase, else of the answer region,
+    else a negation phrase ("there is no …") → 'no'."""
+    for text in (_short_answer(response), _answer_region(response or "")):
+        m = _YES_NO.search(text or "")
+        if m:
+            return m.group(1).lower()
+    return "no" if _NEG.search(_answer_region(response or "")) else None
+
+
+def _chart_number(s: str) -> Optional[float]:
+    s = (s or "").replace(",", "").replace("%", " ").replace("$", " ")
+    nums = re.findall(r"-?\d+(?:\.\d+)?", s)
+    return float(nums[-1]) if nums else None
+
+
+def extract_chartqa(response: str, gt_answer: str) -> Optional[str]:
+    """Answer string as read for ChartQA (a number for numeric labels), or None."""
+    cand = _short_answer(response)
+    if _normalize_number(gt_answer.replace("%", "")) is not None:
+        v = _chart_number(cand)
+        if v is None:
+            v = _chart_number(_answer_region(response or ""))
+        return None if v is None else repr(v)
+    if _norm_text(gt_answer) in ("yes", "no"):
+        return extract_yes_no(response)
+    return cand or None
+
+
+def score_chartqa(response: str, gt_answer: str, metadata: Dict[str, Any]) -> bool:
+    """ChartQA relaxed accuracy: numbers within 5% relative (exact at 0); text exact after
+    normalisation, or the label as a whole phrase inside a short answer (≤ 8 words)."""
+    pred = extract_chartqa(response, gt_answer)
+    if pred is None:
+        return False
+    g = _normalize_number(gt_answer.replace("%", ""))
+    if g is not None:
+        p = float(pred)
+        return abs(p) < 1e-9 if g == 0 else abs(p - g) / abs(g) <= 0.05
+    pn, gn = _norm_text(pred), _norm_text(gt_answer)
+    if pn == gn:
+        return True
+    return len(pn.split()) <= 8 and re.search(rf"(?<!\w){re.escape(gn)}(?!\w)", pn) is not None
+
+
+def extract_ai2d(response: str, metadata: Dict[str, Any]) -> Optional[str]:
+    return _extract_choice_letter(response or "", metadata.get("choices"))
+
+
+def score_ai2d(response: str, gt_answer: str, metadata: Dict[str, Any]) -> bool:
+    """AI2D multiple choice: option letter (or option text mapped to its letter)."""
+    return extract_ai2d(response, metadata) == gt_answer.strip().upper()
+
+
+def score_pope(response: str, gt_answer: str, metadata: Dict[str, Any]) -> bool:
+    """POPE yes/no object-presence question."""
+    return extract_yes_no(response) == gt_answer.strip().lower()
+
+
 # ── Aggregate statistics ──────────────────────────────────────────────────────
 
 def wilson_ci(correct: int, total: int, z: float = 1.96) -> Tuple[float, float]:

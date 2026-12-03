@@ -2,14 +2,17 @@
 common/dataset_loaders.py — Dataset loading for SFT training and evaluation benchmarks.
 
 SFT source  : lmms-lab/LLaVA-CoT-100k  (configurable)
-Eval sources: AI4Math/MathVista, MathLLMs/MathVision, MMMU/MMMU
+Eval sources: AI4Math/MathVista, MathLLMs/MathVision, MMMU/MMMU;
+E4.6 transfer: hiyouga/geometry3k, HuggingFaceM4/ChartQA, lmms-lab-encoder/ai2d, lmms-lab-encoder/POPE
 """
 
 from __future__ import annotations
 
+import ast
 import base64
 import io
 import random
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -447,4 +450,122 @@ def load_mmmu(
 
     examples = _select_subset(examples, max_samples, seed)
     print(f"[dataset] MMMU: {len(examples)} examples across {len(all_subjects)} subjects")
+    return examples
+
+
+# ── E4.6 transfer benchmarks ──────────────────────────────────────────────────
+# Items are chosen from cheap metadata columns first (seeded), so only the
+# selected rows' images are read. Every loader returns the common format:
+# id, image (undecoded), question, answer, metadata.
+
+def _stratified_indices(labels: List[Any], per_label: Optional[int], seed: int) -> List[int]:
+    """`per_label` indices per label value (all if None), seeded, in index order."""
+    rng = random.Random(seed)
+    out: List[int] = []
+    for lab in sorted(set(labels), key=str):
+        idx = [i for i, x in enumerate(labels) if x == lab]
+        out += idx if per_label is None or per_label >= len(idx) else rng.sample(idx, per_label)
+    return sorted(out)
+
+
+def load_geometry3k(dataset_id: str, split: str, max_samples: Optional[int], seed: int) -> List[Dict]:
+    """
+    Geometry3K (hiyouga/geometry3k): free-form numeric geometry answers, no options.
+    Ground truths that are not one numeric expression ("angles 2, 3, 6, and 7") are
+    dropped; surds / fractions are evaluated once (metadata.gt_value).
+    """
+    from datasets import load_dataset
+    from common.scoring_logic import math_value
+
+    print(f"[dataset] Loading Geometry3K ({split})...")
+    ds = load_dataset(dataset_id, split=split)
+    answers = ds["answer"]
+    keep = [i for i, a in enumerate(answers) if math_value(a) is not None]
+    dropped = len(answers) - len(keep)
+    keep = sorted(_select_subset(keep, max_samples, seed))
+    examples = []
+    for i in keep:
+        row = ds[i]
+        imgs = row.get("images") or []
+        if not imgs:
+            continue
+        q = re.sub(r"^\s*<image>\s*", "", str(row["problem"])).strip()
+        examples.append({
+            "id": f"g3k_{i}", "image": imgs[0],
+            "question": q + "\nAnswer the question with a number or a numeric expression.",
+            "answer": str(row["answer"]).strip(),
+            "metadata": {"gt_value": math_value(row["answer"]), "row": i},
+        })
+    print(f"[dataset] Geometry3K: {len(examples)} examples ({dropped} non-numeric answers dropped)")
+    return examples
+
+
+def load_chartqa(dataset_id: str, split: str, max_samples: Optional[int], seed: int) -> List[Dict]:
+    """ChartQA: max_samples split evenly between human-written and machine-generated questions."""
+    from datasets import load_dataset
+
+    print(f"[dataset] Loading ChartQA ({split})...")
+    ds = _no_decode(load_dataset(dataset_id, split=split))
+    kinds = ds["human_or_machine"]
+    per = None if max_samples is None else max_samples // 2
+    examples = []
+    for i in _stratified_indices(kinds, per, seed):
+        row = ds[i]
+        label = row["label"]
+        if isinstance(label, str):
+            label = ast.literal_eval(label) if label.startswith("[") else [label]
+        examples.append({
+            "id": f"chartqa_{i}", "image": row["image"],
+            "question": str(row["query"]).strip() + "\nAnswer the question with a single word, phrase or number.",
+            "answer": str(label[0]).strip(),
+            "metadata": {"kind": "human" if row["human_or_machine"] == 0 else "machine", "row": i},
+        })
+    print(f"[dataset] ChartQA: {len(examples)} examples")
+    return examples
+
+
+def load_ai2d(dataset_id: str, split: str, max_samples: Optional[int], seed: int) -> List[Dict]:
+    """AI2D: options as 'A. …' lines (GeoQA+ style); ground truth index → letter."""
+    from datasets import load_dataset
+
+    print(f"[dataset] Loading AI2D ({split})...")
+    ds = _no_decode(load_dataset(dataset_id, split=split))
+    idx = sorted(_select_subset(list(range(len(ds))), max_samples, seed))
+    examples = []
+    for i in idx:
+        row = ds[i]
+        opts = row["options"]
+        if isinstance(opts, str):
+            opts = ast.literal_eval(opts)
+        opts = [str(o) for o in opts]
+        ans = int(str(row["answer"]).strip())
+        lines = "\n".join(f"{chr(65 + k)}. {o}" for k, o in enumerate(opts))
+        examples.append({
+            "id": f"ai2d_{i}", "image": row["image"],
+            "question": f"{str(row['question']).strip()}\n{lines}",
+            "answer": chr(65 + ans),
+            "metadata": {"choices": opts, "row": i},
+        })
+    print(f"[dataset] AI2D: {len(examples)} examples")
+    return examples
+
+
+def load_pope(dataset_id: str, split: str, max_samples: Optional[int], seed: int) -> List[Dict]:
+    """POPE: max_samples split evenly over the random / popular / adversarial categories."""
+    from datasets import load_dataset
+
+    print(f"[dataset] Loading POPE ({split})...")
+    ds = _no_decode(load_dataset(dataset_id, split=split))
+    cats = ds["category"]
+    per = None if max_samples is None else max_samples // len(set(cats))
+    examples = []
+    for i in _stratified_indices(cats, per, seed):
+        row = ds[i]
+        examples.append({
+            "id": f"pope_{i}", "image": row["image"],
+            "question": str(row["question"]).strip() + "\nAnswer yes or no.",
+            "answer": str(row["answer"]).strip().lower(),
+            "metadata": {"category": row["category"], "image_source": row.get("image_source", ""), "row": i},
+        })
+    print(f"[dataset] POPE: {len(examples)} examples")
     return examples

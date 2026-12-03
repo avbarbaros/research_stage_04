@@ -17,6 +17,11 @@ Benchmarks
   mathvista    MathVista testmini      (common/scoring_logic.score_mathvista)
   mmmu         MMMU validation subset  (score_mmmu)
   mathvision   MathVision test subset  (score_mathvision)
+E4.6 transfer benchmarks (run only when named with --benchmarks):
+  geometry3k   Geometry3K test, free-form numeric (score_geometry3k)
+  chartqa      ChartQA test, human + machine questions (score_chartqa, relaxed accuracy)
+  ai2d         AI2D test, science diagrams, multiple choice (score_ai2d)
+  pope         POPE test, object hallucination yes/no (score_pope)
 
 Outputs, in <output_root>/e4_2/eval/<tag>/:
   eval_<bench>.jsonl   one line per item: response, n_new_tokens, hit_limit,
@@ -32,6 +37,7 @@ Usage:
     python E4_2_eval.py --adapter <path> --tag sft_smoke --limit 20   # Task 4 acceptance
                                                    # (own tag: never mix limited and full runs)
     python E4_2_eval.py --tag sft --score-only                   # re-score, no GPU
+    python E4_2_eval.py --adapter <path> --tag sft --benchmarks geometry3k,chartqa,ai2d,pope   # E4.6
 """
 
 from __future__ import annotations
@@ -46,9 +52,12 @@ from typing import Callable, Dict, List
 
 from common.config import base_argparser, load_config
 from common.rewards import format_ok, is_correct, is_correct_lenient, predicted_letter, predicted_letter_lenient
-from common.scoring_logic import score_mathvision, score_mathvista, score_mmmu, wilson_ci
+from common.scoring_logic import (extract_ai2d, extract_chartqa, extract_geometry3k, extract_yes_no, score_ai2d,
+                                  score_chartqa, score_geometry3k, score_mathvision, score_mathvista, score_mmmu,
+                                  score_pope, wilson_ci)
 
-BENCHMARKS = ["geoqa_test", "mathvista", "mmmu", "mathvision"]
+BENCHMARKS = ["geoqa_test", "mathvista", "mmmu", "mathvision"]          # default set (E4.2 – E4.5)
+TRANSFER_BENCHMARKS = ["geometry3k", "chartqa", "ai2d", "pope"]          # E4.6, only when named
 
 
 # ── Items ─────────────────────────────────────────────────────────────────────
@@ -58,7 +67,9 @@ def load_items(bench: str, cfg: Dict) -> List[Dict]:
     from common import dataset_loaders as dl
 
     ecfg = cfg.get("eval_e4_2", {})
-    n = (ecfg.get(bench) or {}).get("max_samples")
+    bcfg = ecfg.get(bench) or {}
+    # E4.6 benchmarks set their size under eval.<bench> only
+    n = bcfg["max_samples"] if "max_samples" in bcfg else (cfg.get("eval", {}).get(bench) or {}).get("max_samples")
     seed = cfg["seed"]
     if bench == "geoqa_test":
         img_root = Path(str(cfg["grpo"]["image_dir"])).expanduser()
@@ -78,6 +89,10 @@ def load_items(bench: str, cfg: Dict) -> List[Dict]:
         return dl.load_mathvision(e["dataset_id"], e["split"], n, seed)
     if bench == "mmmu":
         return dl.load_mmmu(e["dataset_id"], e["split"], n, seed, subjects=e.get("subjects"))
+    loaders = {"geometry3k": dl.load_geometry3k, "chartqa": dl.load_chartqa,
+               "ai2d": dl.load_ai2d, "pope": dl.load_pope}
+    if bench in loaders:
+        return loaders[bench](e["dataset_id"], e["split"], n, seed)
     raise ValueError(bench)
 
 
@@ -92,12 +107,24 @@ SCORERS: Dict[str, Callable[[Dict], bool]] = {
     "mathvista": lambda r: score_mathvista(r["response"], r["gt_answer"], r.get("metadata") or {}),
     "mmmu": lambda r: score_mmmu(r["response"], r["gt_answer"], r.get("metadata") or {}),
     "mathvision": lambda r: score_mathvision(r["response"], r["gt_answer"], r.get("metadata") or {}),
+    "geometry3k": lambda r: score_geometry3k(r["response"], r["gt_answer"], r.get("metadata") or {}),
+    "chartqa": lambda r: score_chartqa(r["response"], r["gt_answer"], r.get("metadata") or {}),
+    "ai2d": lambda r: score_ai2d(r["response"], r["gt_answer"], r.get("metadata") or {}),
+    "pope": lambda r: score_pope(r["response"], r["gt_answer"], r.get("metadata") or {}),
 }
 
 
 def _answer_found(bench: str, row: Dict) -> bool:
     if bench == "geoqa_test":
         return predicted_letter(row["response"], row["metadata"]["choices"]) is not None
+    if bench == "geometry3k":
+        return extract_geometry3k(row["response"]) is not None
+    if bench == "chartqa":
+        return extract_chartqa(row["response"], row["gt_answer"]) is not None
+    if bench == "ai2d":
+        return extract_ai2d(row["response"], row.get("metadata") or {}) is not None
+    if bench == "pope":
+        return extract_yes_no(row["response"]) is not None
     from compare_runs import answer_extracted
     return answer_extracted(bench, row)
 
@@ -217,9 +244,9 @@ def main() -> None:
     cfg = load_config(args.config, overrides=args.set or [])
 
     benches = [b.strip() for b in args.benchmarks.split(",") if b.strip()]
-    bad = [b for b in benches if b not in BENCHMARKS]
+    bad = [b for b in benches if b not in BENCHMARKS + TRANSFER_BENCHMARKS]
     if bad:
-        p.error(f"unknown benchmark(s) {bad}; choose from {BENCHMARKS}")
+        p.error(f"unknown benchmark(s) {bad}; choose from {BENCHMARKS + TRANSFER_BENCHMARKS}")
     out_dir = Path(cfg["output_root"]) / "e4_2" / "eval" / args.tag
     out_dir.mkdir(parents=True, exist_ok=True)
 

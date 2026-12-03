@@ -70,6 +70,23 @@ eval:
     split: validation
     max_samples: 500            # validation is 11.5k; 500 for speed, null for full
     subjects: null              # null = sample across all subjects
+  # E4.6 transfer ladder (docs/E4_6_PLAN.md); seed-42 samples
+  geometry3k:
+    dataset_id: hiyouga/geometry3k
+    split: test
+    max_samples: null           # all 599 with a numeric answer (2 non-numeric dropped)
+  chartqa:
+    dataset_id: HuggingFaceM4/ChartQA
+    split: test
+    max_samples: 300            # 150 human + 150 machine questions
+  ai2d:
+    dataset_id: lmms-lab-encoder/ai2d   # formerly lmms-lab/ai2d
+    split: test
+    max_samples: 300
+  pope:
+    dataset_id: lmms-lab-encoder/POPE   # formerly lmms-lab/POPE
+    split: test
+    max_samples: 300            # 100 each: random / popular / adversarial
 
 # ── Generation (inference) ────────────────────────────────────────────────────
 generation:
@@ -126,3 +143,7 @@ eval_e4_2:
   mathvista: {max_samples: 1000, batch_size: 8}     # peak 22.9 GB at 16 (Task 3)
   mmmu: {max_samples: 300, batch_size: 8}
   mathvision: {max_samples: 300, batch_size: 8}
+  geometry3k: {batch_size: 16}                      # E4.6; sizes from eval.<bench>.max_samples
+  chartqa: {batch_size: 8}                          # charts can reach the 1 MP image cap
+  ai2d: {batch_size: 8}
+  pope: {batch_size: 16}                            # COCO images, ≈ 0.3 MP
