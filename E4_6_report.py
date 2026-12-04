@@ -139,7 +139,7 @@ def part_a(eval_root: Path, tags: List[str]) -> Dict:
     if "sft" not in rows:
         return {}
     ids_all = sorted(set.intersection(*(set(r) for r in rows.values())))
-    score = _scorer("mathvista")
+    score, found = _scorer("mathvista"), _found("mathvista")
     meta = {i: rows["sft"][i].get("metadata") or {} for i in ids_all}
     groups = [("all", ids_all),
               ("GeoQA+-sourced", [i for i in ids_all if "geoqa" in str(meta[i].get("source", "")).lower()]),
@@ -158,14 +158,8 @@ def part_a(eval_root: Path, tags: List[str]) -> Dict:
         if not ids:
             continue
         acc = {m: sum(int(score(rows[m][i])) for i in ids) / len(ids) for m in rows}
-        cons = {}
-        for a, b, lab in CONTRASTS:
-            if a in rows and b in rows:
-                x = [int(score(rows[a][i])) for i in ids]
-                y = [int(score(rows[b][i])) for i in ids]
-                bt = paired_bootstrap(x, y, n=N_BOOT, seed=0)
-                n_ab, n_ba = discordant(x, y)
-                cons[lab] = {**bt, "p": mcnemar_exact(n_ab, n_ba)}
+        cons = {lab: contrast(rows[a], rows[b], score, found, ids, None)
+                for a, b, lab in CONTRASTS if a in rows and b in rows}
         out[name] = {"n": len(ids), "acc": acc, "contrasts": cons}
     return out
 
@@ -178,13 +172,22 @@ def write_part_a(res: Dict, path: Path) -> str:
          "no multiplicity correction. GRPO was trained on GeoQA+ only.\n",
          "| Subset | n | " + " | ".join(MODELS[m] for m in models) + " | " + " | ".join(labs) + " |",
          "|---|---:|" + "---:|" * len(models) + "---|" * len(labs)]
+    star = lambda c: _ci(c) + ("*" if c["ci_lo"] > 0 or c["ci_hi"] < 0 else "")
     for name, g in res.items():
         cells = [f"{100 * g['acc'][m]:.1f}%" for m in models]
-        cs = []
-        for lab in labs:
-            c = g["contrasts"].get(lab)
-            cs.append("–" if not c else _ci(c) + ("*" if c["ci_lo"] > 0 or c["ci_hi"] < 0 else ""))
+        cs = [star(g["contrasts"][lab]) if lab in g["contrasts"] else "–" for lab in labs]
         L.append(f"| {name} | {g['n']} | " + " | ".join(cells) + " | " + " | ".join(cs) + " |")
+    L += ["\n## Readability split, GRPO − SFT\n",
+          "Flips caused only by answer extraction (the losing model's answer could not be read), and Δ on items "
+          "where both answers were readable.\n",
+          "| Subset | wrong→right | of which via extraction | right→wrong | of which via extraction | "
+          "readable-only Δ [95% CI] (n) |", "|---|---:|---:|---:|---:|---|"]
+    for name, g in res.items():
+        c = g["contrasts"].get("GRPO − SFT")
+        if c:
+            ro = c["readable_only"]
+            L.append(f"| {name} | {c['b_only']} | {c['fixed_via_extraction']} | {c['a_only']} | "
+                     f"{c['broken_via_extraction']} | {star(ro) if ro else '–'} ({c['n_readable']}) |")
     L.append("\n\\* CI excludes 0 (descriptive; many subsets, no correction).")
     text = "\n".join(L) + "\n"
     path.write_text(text)

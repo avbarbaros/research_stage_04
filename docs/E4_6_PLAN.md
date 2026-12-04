@@ -120,6 +120,11 @@ Primary contrast on every rung: **Δ = GRPO − SFT**.
      - Tests: `tests/test_transfer_scoring.py`, `tests/test_e4_6_verdict.py`; 203 tests pass.
      - Checks: all four loaders were run on the real datasets (598 / 300 / 300 / 300 items; ChartQA 150 human + 150 machine; POPE 100 per category on 230 images). CPU end-to-end with the tiny model: harness → scorers → report.
 5. **Report:** `E4_6_report.py` (verdicts per the rule above, ladder figure), write-up `docs/E4_6_TRANSFER.md`, README row and progress log.
+   - *Result (2026-12-04):* SFT, GRPO and Instruct run on all four benchmarks (RL-only not run).
+     - **Geometry3K: negative transfer**, Δ = −4.0 [−7.5, −0.5], p = 0.034. SFT = Instruct (40.1%), so the loss comes from RL.
+     - ChartQA, AI2D, POPE: no detectable change; drops larger than 2.0 points ruled out on each.
+     - Added after the result, exploratory: Geometry3K error breakdown and answer-type split, the 5% tolerance check from the Risks table, MathVista geometry by source dataset, and a Part A readability split.
+     - Write-up: `docs/E4_6_TRANSFER.md`.
 
 ## Risks
 

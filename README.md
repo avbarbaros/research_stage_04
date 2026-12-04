@@ -12,7 +12,7 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 | E4.3 | `E4_3_cold_start.py`     | 🟡 pilot (1 seed) | Ablation: cold start (SFT → GRPO) vs RL-only (GRPO from Instruct) — [report](docs/E4_3_COLD_START.md), [plan](docs/E4_3_PLAN.md) |
 | E4.4 | `E4_4_grounding_check.py` | ⛔ stopped at go/no-go | Novel reward component (grounding-consistency): metric failed its validity check, no training run — [report](docs/E4_4_GROUNDING.md), [plan](docs/E4_4_PLAN.md) |
 | E4.5 | `E4_5_overthinking.py`   | ✅ (1 seed) | Accuracy vs reasoning-length audit: length audit + early-answer probe — [report](docs/E4_5_OVERTHINKING.md), [plan](docs/E4_5_PLAN.md) |
-| E4.6 | `E4_6_transfer.py`       | —      | Out-of-domain generalisation test |
+| E4.6 | `E4_6_report.py`         | ✅ (1 seed) | Out-of-domain transfer ladder (Geometry3K → ChartQA → AI2D → POPE) + MathVista by task/source — [report](docs/E4_6_TRANSFER.md), [plan](docs/E4_6_PLAN.md) |
 | E4.7 | `E4_7_quality_rl.py`     | —      | MAVERIC-style quality-aware RL data selection |
 
 ## Setup
@@ -165,7 +165,7 @@ research_stage_04/
 ├── E4_2_build_splits.py        # E4.2 Task 1: held-out GeoQA+ RL and test splits
 ├── E4_2_label_audit.py         # E4.2 Task 2: reference check + hand label audit page
 ├── E4_2_parity_check.py        # E4.2 Task 3: batched vs batch-1 generation parity
-├── E4_2_eval.py                # E4.2 Task 4: one evaluation harness for every model
+├── E4_2_eval.py                # E4.2 Task 4: one evaluation harness for every model (E4.6 benchmarks via --benchmarks)
 ├── E4_2_grpo.py                # E4.2 Task 5: GRPO training (TRL)
 ├── E4_2_report.py              # E4.2 Task 7: statistics, figures, verdict
 ├── E4_3_cold_start.py          # E4.3: RL-only GRPO from the Instruct model (wraps E4_2_grpo.py)
@@ -173,10 +173,11 @@ research_stage_04/
 ├── E4_4_grounding_check.py     # E4.4 Task 1: grounding metric on existing outputs, hand check, go/no-go
 ├── E4_5_overthinking.py        # E4.5: length audit, early-answer probe (cut reasoning, force CONCLUSION)
 ├── E4_5_report.py              # E4.5: probe statistics, figure, verdict
+├── E4_6_report.py              # E4.6: transfer ladder verdicts, Geometry3K diagnostics, MathVista by task/source
 ├── common/
 │   ├── config.py               # config loading, run dirs, seeds
-│   ├── dataset_loaders.py      # SFT data + eval benchmarks (images decoded lazily)
-│   ├── scoring_logic.py        # answer extraction + accuracy
+│   ├── dataset_loaders.py      # SFT data + eval benchmarks incl. E4.6 Geometry3K / ChartQA / AI2D / POPE
+│   ├── scoring_logic.py        # answer extraction + accuracy (incl. numeric expressions, relaxed ChartQA)
 │   ├── collator.py             # VLM data collator (label masking)
 │   ├── e4_2_data.py            # GeoQA+ choice parsing and CONCLUSION → label
 │   ├── rewards.py              # GRPO accuracy and format rewards (= GeoQA+ scorer)
@@ -184,8 +185,8 @@ research_stage_04/
 │   ├── grounding.py            # E4.4 caption grounding metric (entities, precision / recall / F0.5)
 │   ├── overthinking.py         # E4.5 reasoning cuts, probe prompts, length-audit helpers
 │   └── stats.py                # paired bootstrap (item / cluster, 0/1 or continuous), McNemar, Wilson
-├── tests/                      # pytest: rewards, scoring, stats, verdict rules, grounding metric
-├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING, E4_5_PLAN, E4_5_OVERTHINKING)
+├── tests/                      # pytest: rewards, scoring, stats, verdict rules, grounding metric, transfer scorers
+├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING, E4_5_PLAN, E4_5_OVERTHINKING, E4_6_PLAN, E4_6_TRANSFER)
 └── outputs/                    # git-ignored run artifacts
 ```
 
@@ -318,6 +319,27 @@ GRPO answers). Decision rule fixed before the run (`docs/E4_5_PLAN.md`); write-u
   are compared within each model, same-style models show no consistent "longer answer = wrong answer" effect.
   Untagged models hit the 1,024-token limit on up to 9% of items.
 
+## Results — E4.6 (out-of-domain transfer, 1 seed per model)
+
+Transfer ladder of increasing distance from the RL data (GeoQA+ geometry, multiple choice). Same harness,
+prompt and lenient scorer for every model; decision rule fixed before any run (`docs/E4_6_PLAN.md`);
+write-up in [`docs/E4_6_TRANSFER.md`](docs/E4_6_TRANSFER.md).
+
+| Rung | n | Instruct | SFT | SFT + GRPO | Δ GRPO − SFT [95% CI] | Verdict (pre-registered) |
+|---|---:|---:|---:|---:|---|---|
+| Near: Geometry3K (free-form numeric) | 598 | 40.1% | 40.1% | 36.1% | **−4.0 [−7.5, −0.5]**, p = 0.034 | **Negative transfer** |
+| Mid: ChartQA | 300 | 87.7% | 86.7% | 87.3% | +0.7 [−2.0, +3.3] | No detectable change (drops > 2.0 ruled out) |
+| Mid–far: AI2D | 300 | 74.3% | 78.7% | 80.7% | +2.0 [−2.0, +6.0] | No detectable change (drops > 2.0 ruled out) |
+| Far: POPE | 300 | 82.3% | 83.3% | 83.3% | 0.0 [−2.0, +2.0] | No detectable change (drops > 2.0 ruled out) |
+
+- **The RL gain does not carry to new geometry.** On Geometry3K, SFT = Instruct (240/598 each), so the loss is from RL;
+  GRPO − Instruct −4.0 [−8.0, 0.0]. Not a scoring artefact: no unreadable answers, unchanged at 5% tolerance
+  (−4.2), same for integer and non-integer answers.
+- **The gain on MathVista geometry is tied to GeoQA-family sources** (exploratory): GeoQA+ +11.3, UniGeo +6.5,
+  Geometry3K (multiple choice) 0.0, GEOS −4.5.
+- **No cost on charts, science diagrams or hallucination;** POPE yes-ratio unchanged (38.0 vs 38.7%).
+- MathVista visual QA: GRPO − SFT +8.4 [+3.4, +13.4] (post hoc subset; readability split pending).
+
 ## Progress log
 
 | Date | Experiment | Result | Decision it informs |
@@ -330,3 +352,4 @@ GRPO answers). Decision rule fixed before the run (`docs/E4_5_PLAN.md`); write-u
 | 2026-12-01 | E4.3 cold start vs RL-only (seed 42) | Cold start 76.8% vs RL-only 72.0% on GeoQA+, Δ +4.8 [−0.3, +10.0], p = 0.070 → "no measurable benefit" (near miss); RL-only − Instruct +2.5 n.s.; no transfer cost | Keep the SFT cold start for later RL experiments: only SFT → GRPO beat Instruct significantly; RL-only's long, unstructured answers wasted budget. Replication (seeds) and an RL-only variant with a format prompt would settle it |
 | 2026-12-03 | E4.4 grounding metric go/no-go | Hand check: 5/18 flagged entities real errors (27.8%) < 50% required → NO-GO; GRPO left caption precision unchanged (+0.005, n.s.); flagged captions answered correctly less often (72.3 vs 78.5%, descriptive) | No grounding-reward run: a text reference caption is not a usable stand-in for the diagram. Revisit only with diagram annotations or an image judge (input for E5); move on to E4.5 |
 | 2026-12-03 | E4.5 overthinking audit (probe + length audit) | Both models "reasoning used to the end" (Δ_tail SFT +7.8 [+1.7, +13.7], GRPO +13.8 [+8.7, +19.0]); GRPO abandons fewer correct answers (−5.8 pts [−9.2, −2.4]); GRPO's 25% shorter reasoning lost nothing it needed | No length penalty needed for these models. Target instead the derailed final step ("closest option" picks, wrong facts mid-reasoning): candidate filter for E4.7 |
+| 2026-12-04 | E4.6 out-of-domain transfer ladder | Geometry3K −4.0 pts [−7.5, −0.5], p = 0.034 → "negative transfer" (SFT = Instruct, so the loss is from RL); ChartQA / AI2D / POPE no detectable change (drops > 2 pts ruled out); MathVista geometry gain only on GeoQA-family sources | RL on GeoQA+ alone learns something narrow. E4.7: diversify RL sources and add free-form items; Geometry3K becomes a standing guardrail. Optional: Geometry3K with options to separate option dependence from source specificity |
