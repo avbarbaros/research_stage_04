@@ -184,6 +184,43 @@ def write_part_a(res: Dict, path: Path) -> str:
     return text
 
 
+# ── Geometry3K diagnostics (exploratory, not part of the verdict) ─────────────
+
+def _g3k_gt(r: dict) -> Optional[float]:
+    from common.scoring_logic import math_value
+    gt = (r.get("metadata") or {}).get("gt_value")
+    return math_value(r["gt_answer"]) if gt is None else float(gt)
+
+
+def g3k_outcome(r: dict) -> str:
+    """right (≤1%) / near miss (1–5%) / wrong value / no answer."""
+    from common.scoring_logic import extract_geometry3k
+    pred, gt = extract_geometry3k(r["response"]), _g3k_gt(r)
+    if pred is None or gt is None:
+        return "no answer"
+    err = abs(pred) if gt == 0 else abs(pred - gt) / abs(gt)
+    return "right" if err <= 0.01 else "near miss" if err <= 0.05 else "wrong value"
+
+
+def g3k_diagnostics(rows: Dict[str, Dict[str, dict]], ids: List[str]) -> Dict:
+    from common.scoring_logic import score_geometry3k
+    found = _found("geometry3k")
+    s5 = lambda r: score_geometry3k(r["response"], r["gt_answer"], r.get("metadata") or {}, tol=0.05)
+    out = {"outcomes": {m: {k: sum(g3k_outcome(r[i]) == k for i in ids) for k in
+                            ("right", "near miss", "wrong value", "no answer")} for m, r in rows.items()}}
+    if {"sft", "grpo_s42"} <= set(rows):
+        out["tol5"] = contrast(rows["sft"], rows["grpo_s42"], s5, found, ids, None)
+        is_int = {i: (g := _g3k_gt(rows["sft"][i])) is not None and abs(g - round(g)) < 1e-9 for i in ids}
+        score = _scorer("geometry3k")
+        out["by_type"] = {}
+        for lab, sub in (("integer answer", [i for i in ids if is_int[i]]),
+                         ("non-integer answer", [i for i in ids if not is_int[i]])):
+            if sub:
+                out["by_type"][lab] = contrast(rows["sft"], rows["grpo_s42"], score, found, sub, None)
+                out["by_type"][lab]["n"] = len(sub)
+    return out
+
+
 # ── Part B: ladder ────────────────────────────────────────────────────────────
 
 def ladder(eval_root: Path, tags: List[str]) -> Dict:
@@ -204,6 +241,8 @@ def ladder(eval_root: Path, tags: List[str]) -> Dict:
         p = res["contrasts"]["GRPO − SFT"]
         res["verdict"] = (near_verdict(p["delta"], p["ci_lo"], p["ci_hi"], p["p"]) if bench == "geometry3k"
                           else guardrail_verdict(p["ci_lo"], p["ci_hi"]))
+        if bench == "geometry3k":
+            res["diagnostics"] = g3k_diagnostics(rows, ids)
         out[bench] = res
     return out
 
@@ -248,6 +287,21 @@ def write_verdict(lad: Dict, pa: Dict, path: Path) -> str:
         ro = c["readable_only"]
         L.append(f"| {r['label']} | {c['b_only']} | {c['fixed_via_extraction']} | {c['a_only']} | "
                  f"{c['broken_via_extraction']} | {(_ci(ro) if ro else '–')} ({c['n_readable']}) |")
+    dg = lad.get("geometry3k", {}).get("diagnostics")
+    if dg:
+        L += ["\n## Geometry3K diagnostics (exploratory, not part of the verdict)\n",
+              "| Model | right (≤1%) | near miss (1–5%) | wrong value | no answer |", "|---|---:|---:|---:|---:|"]
+        for m, o in dg["outcomes"].items():
+            L.append(f"| {MODELS.get(m, m)} | " + " | ".join(str(o[k]) for k in
+                     ("right", "near miss", "wrong value", "no answer")) + " |")
+        if "tol5" in dg:
+            t = dg["tol5"]
+            L += ["", "| GRPO − SFT | n | SFT | GRPO | Δ [95% CI] | McNemar p |", "|---|---:|---:|---:|---|---:|",
+                  f"| 5% tolerance (plan's sensitivity check) | {lad['geometry3k']['n']} | {100 * t['acc_a']:.1f}% | "
+                  f"{100 * t['acc_b']:.1f}% | {_ci(t)} | {t['p']:.2g} |"]
+            for lab, c in dg["by_type"].items():
+                L.append(f"| {lab} (1%) | {c['n']} | {100 * c['acc_a']:.1f}% | {100 * c['acc_b']:.1f}% | "
+                         f"{_ci(c)} | {c['p']:.2g} |")
     if pa:
         L.append("\nPart A (MathVista by task): `part_a.md`.")
     L.append("\nFigure: `fig_ladder.png`.")
@@ -270,7 +324,7 @@ def figure(out: Path, lad: Dict, pa: Dict) -> None:
         return
     rows = rows[::-1]
     cols = {"GRPO − SFT": "#b6503b", "GRPO − Instruct": "#5b8fd0"}
-    fig, ax = plt.subplots(figsize=(8.5, 0.55 * len(rows) + 1.6))
+    fig, ax = plt.subplots(figsize=(8.5, 0.55 * len(rows) + 2.0))
     for y, (lab, cons) in enumerate(rows):
         for k, (cl, col) in enumerate(cols.items()):
             c = cons.get(cl)
@@ -283,10 +337,10 @@ def figure(out: Path, lad: Dict, pa: Dict) -> None:
     ax.set_yticks(range(len(rows)), [r[0] for r in rows])
     ax.set_xlabel("Δ accuracy (pts), 95% CI")
     ax.set_title("E4.6 transfer ladder: RL trained on GeoQA+ geometry only")
-    ax.legend(loc="lower right", fontsize=9)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, fontsize=9, frameon=False)
     ax.grid(axis="x", alpha=0.25)
     fig.tight_layout()
-    fig.savefig(out / "fig_ladder.png", dpi=150)
+    fig.savefig(out / "fig_ladder.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
