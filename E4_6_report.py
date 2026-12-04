@@ -146,6 +146,13 @@ def part_a(eval_root: Path, tags: List[str]) -> Dict:
               ("not GeoQA+-sourced", [i for i in ids_all if "geoqa" not in str(meta[i].get("source", "")).lower()])]
     for t in sorted({str(m.get("task") or "unknown") for m in meta.values()}):
         groups.append((f"task: {t}", [i for i in ids_all if str(meta[i].get("task") or "unknown") == t]))
+    # Geometry problem solving by source: MathVista's Geometry3K items are multiple choice, so
+    # "Geometry3K-sourced" here vs the free-form Geometry3K rung separates source from answer format.
+    gps = [i for i in ids_all if str(meta[i].get("task") or "") == "geometry problem solving"]
+    for s in sorted({str(meta[i].get("source") or "unknown") for i in gps}):
+        sub = [i for i in gps if str(meta[i].get("source") or "unknown") == s]
+        if len(sub) >= 15:
+            groups.append((f"geometry problem solving · source: {s}", sub))
     out = {}
     for name, ids in groups:
         if not ids:
