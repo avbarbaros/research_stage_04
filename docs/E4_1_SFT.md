@@ -59,6 +59,10 @@ Training took about 21.5 GPU-hours on one L4 (≈ 25 s per step). Because Colab 
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Loss | 1.377 | 0.997 | 0.844 | 0.804 | 0.785 | 0.781 | 0.768 | 0.761 | 0.754 | 0.764 | 0.767 |
 
+![Training loss](figures/e4_1/fig_training_loss.png)
+
+*The 11 logged values from the table above, joined by straight lines; nothing is interpolated or smoothed. The dotted line marks where the second Colab session resumed from the step-2,500 checkpoint.*
+
 The loss falls quickly in the first 5% of training and then stays almost flat around 0.76–0.78. That pattern fits a model that learns the output *format* early and then has little left to learn from the content. Gradient norms stayed around 0.5–0.7 with a few isolated spikes; there was no sign of instability.
 
 ## 2. Evaluation protocol
