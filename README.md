@@ -15,6 +15,8 @@ Model: **Qwen2.5-VL-7B-Instruct** · GPU: Colab L4 (22.5 GB)
 | E4.6 | `E4_6_report.py`         | ✅ (1 seed) | Out-of-domain transfer ladder (Geometry3K → ChartQA → AI2D → POPE) + MathVista by task/source — [report](docs/E4_6_TRANSFER.md), [plan](docs/E4_6_PLAN.md) |
 | E4.7 | —                        | ⏸ future work | MAVERIC-style quality-aware RL prompt selection: designed (CPU-only curation), not run — [plan](docs/E4_7_PLAN.md) |
 
+**One-page summary of all results:** [`docs/STAGE4_SUMMARY.md`](docs/STAGE4_SUMMARY.md)
+
 ## Setup
 
 ```bash
@@ -186,7 +188,7 @@ research_stage_04/
 │   ├── overthinking.py         # E4.5 reasoning cuts, probe prompts, length-audit helpers
 │   └── stats.py                # paired bootstrap (item / cluster, 0/1 or continuous), McNemar, Wilson
 ├── tests/                      # pytest: rewards, scoring, stats, verdict rules, grounding metric, transfer scorers
-├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING, E4_5_PLAN, E4_5_OVERTHINKING, E4_6_PLAN, E4_6_TRANSFER, E4_7_PLAN)
+├── docs/                       # plans and write-ups (E4_1_SFT, E4_2_PLAN, E4_2_GRPO, E4_3_PLAN, E4_3_COLD_START, E4_4_PLAN, E4_4_GROUNDING, E4_5_PLAN, E4_5_OVERTHINKING, E4_6_PLAN, E4_6_TRANSFER, E4_7_PLAN, STAGE4_SUMMARY)
 └── outputs/                    # git-ignored run artifacts
 ```
 
